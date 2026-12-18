@@ -1,12 +1,12 @@
 // Package session provides a reusable recording/recognition/paste controller
-// shared by both the resident daemon (models preloaded once and reused) and
+// shared by both the resident daemon (SenseVoice kept resident) and
 // the standalone one-shot process (models loaded on demand). It is agnostic to
 // the recognition engine, delegating all recognition work to engine.Engine and
 // engine.Session.
 package session
 
 import (
-	"context"
+	"errors"
 	"log"
 	"strings"
 	"sync"
@@ -62,18 +62,14 @@ type Controller struct {
 	// engine is the recognition strategy selected by config. It may be nil if
 	// the configured engine name is unknown; the recording path guards for it.
 	engine engine.Engine
-	// preloaded records whether Preload succeeded, so Reload knows whether to
-	// re-preload the rebuilt engine.
+	// Keep preloading after a reload, even if the original model was missing.
 	preloaded bool
 
-	// correctionService owns the optional neural model and final user
-	// dictionary. It is engine-agnostic and runs exactly once after Finish.
-	correctionService *corrector.Service
-	// llmService owns the optional LLM-based correction. It is a separate
-	// Service from correctionService so the two passes have independent enabled
-	// state and independent timeouts, driven by the single-select correction
-	// mode. It is empty/inert when the LLM config is incomplete.
-	llmService *corrector.Service
+	// The lifetime includes Stop/Cancel teardown, not just microphone capture.
+	active     chan struct{}
+	pending    *config.Config
+	closed     bool
+	dictionary *corrector.Corrector
 	// statistics owns the opt-in asynchronous daily-file writer. pasteText is a
 	// narrow dependency seam that keeps the success-only recording boundary
 	// testable without invoking the X11 clipboard/xdotool integration.
@@ -93,7 +89,6 @@ type Controller struct {
 
 	startTime    time.Time
 	targetWindow string
-	activeEngine string
 
 	// lock is the system-wide recording lock held for the current session,
 	// preventing any other process from recording concurrently.
@@ -122,75 +117,10 @@ func New(cfg *config.Config) *Controller {
 		log.Printf("Engine init failed: %v", err)
 	}
 	c.engine = eng
-	c.correctionService = newCorrectionService(cfg)
-	c.llmService = corrector.NewLLMServiceFromConfig(cfg)
+	c.dictionary = corrector.New(cfg.Dictionary)
 	return c
 }
 
-// newCorrectionService builds the configured model+dictionary pipeline. An
-// invalid model name degrades to dictionary-only instead of disabling all
-// user corrections.
-func newCorrectionService(cfg *config.Config) *corrector.Service {
-	service, err := corrector.NewServiceFromConfig(cfg)
-	if err != nil {
-		log.Printf("Correction model configuration unavailable, using dictionary only: %v", err)
-		fallback := *cfg
-		fallback.Corrections.Strategy = ""
-		service, _ = corrector.NewServiceFromConfig(&fallback)
-	}
-	if cfg.UseLocalCorrection() {
-		log.Printf("Local text corrections enabled: strategy=%q dictionary=%s",
-			cfg.Corrections.Strategy, cfg.CorrectionsDictPath())
-	}
-	return service
-}
-
-// CorrectionMode returns the live correction mode (off/local/llm/combined).
-func (c *Controller) CorrectionMode() string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.cfg.CorrectionMode
-}
-
-// LocalCorrectionEnabled reports whether the local pass is currently active.
-func (c *Controller) LocalCorrectionEnabled() bool {
-	c.mu.Lock()
-	service := c.correctionService
-	c.mu.Unlock()
-	return service != nil && service.Enabled()
-}
-
-// LLMCorrectionEnabled reports whether the LLM pass is currently active.
-func (c *Controller) LLMCorrectionEnabled() bool {
-	c.mu.Lock()
-	service := c.llmService
-	c.mu.Unlock()
-	return service != nil && service.Enabled()
-}
-
-// SetCorrectionMode switches the correction pipeline. It updates the config
-// mode and flips each service's enabled state accordingly, without rebuilding
-// or reloading the ASR engine, so it is safe to call from the tray. The LLM
-// service only actually calls out when its config is complete (an incomplete
-// config leaves it an empty, inert service regardless of mode).
-func (c *Controller) SetCorrectionMode(mode string) {
-	c.mu.Lock()
-	c.cfg.CorrectionMode = mode
-	local := c.correctionService
-	llm := c.llmService
-	useLocal := c.cfg.UseLocalCorrection()
-	useLLM := c.cfg.UseLLMCorrection()
-	c.mu.Unlock()
-	if local != nil {
-		local.SetEnabled(useLocal)
-	}
-	if llm != nil {
-		llm.SetEnabled(useLLM)
-	}
-}
-
-// StatisticsEnabled reports whether successful pastes are currently being
-// added to the local daily aggregates.
 func (c *Controller) StatisticsEnabled() bool {
 	c.mu.Lock()
 	tracker := c.statistics
@@ -222,9 +152,8 @@ func (c *Controller) FlushStatistics() error {
 	return tracker.Flush()
 }
 
-// Preload eagerly loads the engine's heavy resources once so that subsequent
-// Toggle calls in the daemon reuse them. For engines that need no preloading
-// (e.g. whisper) it is a no-op inside the engine.
+// Preload keeps SenseVoice ready for previews. Qwen is loaded asynchronously
+// only when starting a high-accuracy recording.
 func (c *Controller) Preload() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -232,11 +161,8 @@ func (c *Controller) Preload() error {
 	if c.engine == nil {
 		return nil
 	}
-	if err := c.engine.Preload(); err != nil {
-		return err
-	}
 	c.preloaded = true
-	return nil
+	return c.engine.Preload()
 }
 
 // SetOnStateChange registers a callback invoked whenever the recording state
@@ -306,6 +232,12 @@ func (c *Controller) StartRecording() error {
 
 	// Acquire the system-wide recording lock so no other process (another
 	// daemon, or a standalone one-shot invocation) can record concurrently.
+	if c.closed || c.active != nil {
+		return errors.New("录音控制器正忙或已关闭")
+	}
+	if c.engine == nil {
+		return errors.New("识别引擎不可用")
+	}
 	lock, err := acquireRecordLock()
 	if err != nil {
 		notify.FinalIf(c.cfg.Notifications.RecordStartFailed, "语音输入", "已有录音进行中")
@@ -322,25 +254,22 @@ func (c *Controller) StartRecording() error {
 		return err
 	}
 
+	started := time.Now()
+	sess, err := c.engine.NewSession()
+	if err != nil {
+		_ = recorder.Stop()
+		lock.release()
+		notify.FinalIf(c.cfg.Notifications.TranscribeFailed, "语音输入", "识别引擎初始化失败："+err.Error())
+		return err
+	}
 	c.lock = lock
 	c.recorder = recorder
 	c.recording = true
-	c.startTime = time.Now()
-	c.activeEngine = c.cfg.Engine
+	c.active = make(chan struct{})
+	c.startTime = started
 	notify.If(c.cfg.Notifications.Start, "语音输入", "录音中", false)
-
-	if c.engine != nil {
-		session, err := c.engine.NewSession()
-		if err != nil {
-			notify.FinalIf(c.cfg.Notifications.TranscribeFailed, "语音输入", "识别引擎初始化失败")
-			// Continue recording anyway; the session may still transcribe.
-			log.Printf("Recognition session init failed: %v", err)
-		} else {
-			c.activeSession = session
-			c.startFeedLoop(recorder, session)
-		}
-	}
-
+	c.activeSession = sess
+	c.startFeedLoop(recorder, sess)
 	log.Println("Recording started")
 	go c.notifyStateChange(true)
 	return nil
@@ -396,7 +325,6 @@ func (c *Controller) StopAndTranscribe() {
 	feedDone := c.feedDone
 	startTime := c.startTime
 	targetWindow := c.targetWindow
-	engineName := c.activeEngine
 	lock := c.lock
 	stopTime := time.Now()
 	notifications := c.cfg.Notifications
@@ -409,9 +337,9 @@ func (c *Controller) StopAndTranscribe() {
 	c.activeSession = nil
 	c.feedDone = nil
 	c.lock = nil
-	c.activeEngine = ""
 	c.mu.Unlock()
 
+	defer c.endSession()
 	go c.notifyStateChange(false)
 
 	// Finally-style guarantee: whichever path ends this recording — success,
@@ -431,16 +359,16 @@ func (c *Controller) StopAndTranscribe() {
 		lock.release()
 	}()
 
-	if err := recorder.Stop(); err != nil {
-		notify.FinalIf(notifications.RecordStopFailed, "语音输入", "录音停止失败")
-		log.Printf("Stop recording failed: %v", err)
-		return
-	}
-
-	// Wait for the feeding goroutine to drain the closed audio stream so that
-	// PartialText/Finish on the session is safe.
+	// Stop closes the input even on device errors. Drain it before releasing
+	// the session or allowing a queued configuration to replace the models.
+	stopErr := recorder.Stop()
 	if feedDone != nil {
 		<-feedDone
+	}
+	if stopErr != nil {
+		notify.FinalIf(notifications.RecordStopFailed, "语音输入", "录音停止失败")
+		log.Printf("Stop recording failed: %v", stopErr)
+		return
 	}
 
 	recordingDuration := stopTime.Sub(startTime)
@@ -460,7 +388,10 @@ func (c *Controller) StopAndTranscribe() {
 		return
 	}
 
-	log.Printf("Transcribed: %s", transcription.Text)
+	engineName := activeSession.FinalModel()
+	if c.cfg.Mode == config.Accurate && engineName == "sensevoice" {
+		notify.NotifyAux("语音输入", "本次已回退至 SenseVoice，请检查高精度模型", true)
+	}
 	pasteResult, err := pasteAndRecordStatistics(
 		pasteText,
 		transcription,
@@ -546,13 +477,13 @@ func (c *Controller) Cancel() {
 	c.activeSession = nil
 	c.feedDone = nil
 	c.lock = nil
-	c.activeEngine = ""
 	c.mu.Unlock()
 
+	defer c.endSession()
 	go c.notifyStateChange(false)
 
-	// Silently drop the live-preview bubble; a cancel shows no result bubble.
-	notify.EndPreview()
+	// The last queued frame may still update the preview until feedDone.
+	defer notify.EndPreview()
 
 	if err := recorder.Stop(); err != nil {
 		log.Printf("Cancel: stop recording failed: %v", err)
@@ -571,7 +502,7 @@ func (c *Controller) Cancel() {
 }
 
 // transcribe drives the session to produce the final text. For engines without
-// live preview (e.g. whisper) it emits a "recognizing" notification first,
+// live preview it emits a "recognizing" notification first,
 // since there was no preview during recording. A recognition error is reported
 // once here and yields empty text.
 func (c *Controller) transcribe(recorder *audio.Recorder, activeSession engine.Session) transcriptionResult {
@@ -590,190 +521,112 @@ func (c *Controller) transcribe(recorder *audio.Recorder, activeSession engine.S
 		return transcriptionResult{}
 	}
 
-	correction := c.applyCorrections(text)
-	// LLM pass runs after the local pass (combined mode) or on its own; it is a
-	// no-op when the LLM service is disabled or inert.
-	corrected := c.applyLLMCorrection(correction.Text)
-
-	// Trailing-symbol trimming is intentionally the very last step: whatever the
-	// local or LLM passes produced (an LLM in particular tends to re-add a full
-	// sentence-ending period), the user's "remove trailing symbols" preference
-	// has the final say.
-	finalText := corrected
-	c.mu.Lock()
-	removeTrailing := c.cfg.RemoveTrailingSymbols
-	c.mu.Unlock()
-	if removeTrailing {
-		finalText = stripTrailingSymbols(finalText)
-	}
-
-	return transcriptionResult{
-		RawText:           text,
-		Text:              finalText,
-		AppliedStrategies: correction.Applied,
-	}
+	return c.finalize(text, activeSession.FinalModel())
 }
 
-// stripTrailingSymbols removes any trailing punctuation, symbols and whitespace
-// from the recognized text. Speech recognition (notably the SenseVoice ITN
-// pass) tends to append a sentence-ending period even when the user has not
-// finished speaking, so trimming the tail lets the user add their own
-// punctuation and spacing. A rune is kept only when it is a letter or a number,
-// which preserves CJK characters, Latin words and digits while dropping any
-// trailing marks regardless of language.
-func stripTrailingSymbols(text string) string {
-	return strings.TrimRightFunc(text, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
-	})
-}
-
-// applyCorrections runs the engine-agnostic final-text service with a bounded
-// context. ONNX calls cannot be force-cancelled mid-kernel; model strategies
-// observe the deadline before/after Run, while the cheap final dictionary is
-// still allowed to execute as a deterministic fallback.
-func (c *Controller) applyCorrections(text string) corrector.Result {
-	c.mu.Lock()
-	service := c.correctionService
-	timeoutMs := c.cfg.Corrections.TimeoutMs
-	c.mu.Unlock()
-	if service == nil || !service.Enabled() || text == "" {
-		return corrector.Result{Text: text}
+func (c *Controller) finalize(text, model string) transcriptionResult {
+	finalText := c.dictionary.Correct(text)
+	var applied []string
+	if finalText != text {
+		applied = []string{"dictionary"}
 	}
-
-	ctx := context.Background()
-	cancel := func() {}
-	if timeoutMs > 0 {
-		ctx, cancel = context.WithTimeout(ctx, time.Duration(timeoutMs)*time.Millisecond)
-	}
-	result := service.Correct(ctx, text)
-	cancel()
-	for _, failure := range result.Failures {
-		log.Printf("Correction strategy %s failed: %v", failure.Strategy, failure.Err)
-	}
-	if result.Text != text {
-		log.Printf("Corrected in %dms via %v: %s -> %s",
-			result.Duration.Milliseconds(), result.Applied, text, result.Text)
-	}
-	return result
-}
-
-// applyLLMCorrection runs the independent LLM correction service with its own
-// hard timeout. Unlike the local ONNX path, an HTTP request is genuinely
-// cancellable, so the timeout bounds real end-to-end latency. Any failure or
-// timeout falls open to the input text (the strategy returns an error, which
-// corrector.Service turns into "keep previous text"), so the user never loses
-// the recognized result to a flaky network.
-func (c *Controller) applyLLMCorrection(text string) string {
-	c.mu.Lock()
-	service := c.llmService
-	timeout := c.cfg.LLMCorrectionTimeout()
-	model := c.cfg.LLMCorrection.Model
-	c.mu.Unlock()
-	if service == nil || !service.Enabled() || text == "" {
-		return text
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-
-	// Start marker: pairs with the completion line below so a request that hangs
-	// until the timeout is still visible in the log.
-	log.Printf("LLM correction: calling model %q (timeout %dms)", model, timeout.Milliseconds())
-	result := service.Correct(ctx, text)
-	ms := result.Duration.Milliseconds()
-
-	if len(result.Failures) > 0 {
-		for _, failure := range result.Failures {
-			log.Printf("LLM correction failed in %dms (fail-open, model %q): %v", ms, model, failure.Err)
+	if c.cfg.RemoveTrailingSymbols {
+		var protected []string
+		if model == "qwen3_asr" {
+			protected = c.cfg.Qwen.Hotwords
 		}
-		return result.Text
+		finalText = stripTrailingSymbols(finalText, protected...)
 	}
-	if result.Text != text {
-		log.Printf("LLM corrected in %dms (model %q): %s -> %s", ms, model, text, result.Text)
-	} else {
-		log.Printf("LLM correction in %dms (model %q): no change", ms, model)
-	}
-	return result.Text
+	return transcriptionResult{RawText: text, Text: finalText, AppliedStrategies: applied}
 }
 
-// Reload swaps the configuration and rebuilds the engine if needed. It is
-// intended to be called from the settings window after saving. It is a no-op
-// to reload while a recording is in progress (only the config pointer is
-// updated).
+// Trim punctuation without turning an already recognized hotword like C++
+// into C. Only retain a suffix present in the original text; never insert it.
+func stripTrailingSymbols(text string, protected ...string) string {
+	isSymbol := func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) }
+	plain := strings.TrimRightFunc(text, isSymbol)
+	end := len(plain)
+	for _, word := range protected {
+		stem := strings.TrimRightFunc(word, isSymbol)
+		suffix := word[len(stem):]
+		if stem == "" || suffix == "" || len(stem) > len(plain) {
+			continue
+		}
+		if strings.EqualFold(plain[len(plain)-len(stem):], stem) && strings.HasPrefix(text[len(plain):], suffix) {
+			end = max(end, len(plain)+len(suffix))
+		}
+	}
+	return text[:end]
+}
+
+// Reload is deferred through paste and cancellation. Never close an ONNX
+// session currently used by the preview worker or the final recognizer.
 func (c *Controller) Reload(cfg *config.Config) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-
-	if c.recording {
-		log.Println("Reload skipped: recording in progress")
-		c.cfg = cfg
-		if c.statistics != nil {
-			c.statistics.SetEnabled(cfg.Statistics.Enabled)
-		}
+	if c.closed {
+		return errors.New("控制器已关闭")
+	}
+	if c.active != nil {
+		c.pending = cfg
 		return nil
 	}
+	return c.applyLocked(cfg)
+}
 
-	wasPreloaded := c.preloaded
-	if c.engine != nil {
-		c.engine.Close()
-	}
-	c.preloaded = false
+func (c *Controller) applyLocked(cfg *config.Config) error {
 	c.cfg = cfg
+	c.dictionary = corrector.New(cfg.Dictionary)
 	if c.statistics != nil {
 		c.statistics.SetEnabled(cfg.Statistics.Enabled)
 	}
-
-	// Rebuild the correction pipeline so model, threshold and dictionary changes
-	// take effect. The heavy ONNX session remains lazy until first use.
-	if c.correctionService != nil {
-		_ = c.correctionService.Close()
-	}
-	c.correctionService = newCorrectionService(cfg)
-
-	// Rebuild the LLM pipeline too, so endpoint/key/model/prompt/mode edits take
-	// effect. An incomplete LLM config yields an empty, inert service.
-	if c.llmService != nil {
-		_ = c.llmService.Close()
-	}
-	c.llmService = corrector.NewLLMServiceFromConfig(cfg)
-
-	eng, err := engine.New(cfg)
-	if err != nil {
-		log.Printf("Engine init failed on reload: %v", err)
-		c.engine = nil
-		return err
-	}
-	c.engine = eng
-
-	if wasPreloaded {
-		if err := c.engine.Preload(); err != nil {
+	if c.engine == nil {
+		e, err := engine.New(cfg)
+		if err != nil {
 			return err
 		}
-		c.preloaded = true
+		c.engine = e
+	} else {
+		c.engine.Configure(cfg)
+	}
+	if c.preloaded {
+		return c.engine.Preload()
 	}
 	return nil
 }
 
-// Config returns the current configuration pointer.
-func (c *Controller) Config() *config.Config {
+func (c *Controller) endSession() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.cfg
+	if c.active != nil {
+		close(c.active)
+		c.active = nil
+	}
+	if p := c.pending; p != nil && !c.closed {
+		c.pending = nil
+		if err := c.applyLocked(p); err != nil {
+			log.Printf("延迟重载: %v", err)
+		}
+	}
 }
 
-// Close releases all held resources. Safe to call multiple times.
+// Close drains the active pipeline before releasing the native models.
 func (c *Controller) Close() {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	c.closed = true
+	active := c.active
+	c.mu.Unlock()
+	c.Cancel()
+	if active != nil {
+		<-active
+	}
 	c.mu.Lock()
 	if c.engine != nil {
 		c.engine.Close()
-	}
-	if c.correctionService != nil {
-		_ = c.correctionService.Close()
-		c.correctionService = nil
-	}
-	if c.llmService != nil {
-		_ = c.llmService.Close()
-		c.llmService = nil
 	}
 	if c.statistics != nil {
 		if err := c.statistics.Close(); err != nil {

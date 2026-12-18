@@ -2,8 +2,8 @@
 #
 # 用法：
 #   1. 把本文件拷到 ~/.linux-voice-input/corrections.txt
-#   2. 在 ~/.linux-voice-input/config.yaml 里开启 corrections.enabled: true
-#   3. 按需增删下面的规则，保存即生效（无需重启，程序会在下一次识别时自动重载）
+#   2. 在 ~/.linux-voice-input/config.yaml 中设置 dictionary 为词典文件的绝对路径，然后重载配置
+#   3. 按需增删下面的规则，词典内容保存即生效（无需重启，程序会在下一次识别时自动重载）
 #
 # 格式（每行一条规则）：
 #   正确词 = 错词1, 错词2, ...

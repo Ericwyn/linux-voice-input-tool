@@ -364,8 +364,8 @@ func FinalIf(enabled bool, summary, body string) {
 // FinalSuccess reports a successful result. When a live preview bubble is still
 // on screen it already showed the recognized text — which has now been pasted
 // into the input box — so the preview is torn down silently instead of popping
-// a redundant "已输入" bubble. When no preview was shown (e.g. the whisper
-// engine, or the preview notification disabled), it falls back to FinalIf so an
+// a redundant "已输入" bubble. When no preview was shown (for example, when
+// preview notifications are disabled), it falls back to FinalIf so an
 // enabled success notification still confirms the result. Either way no resident
 // bubble is left behind.
 func FinalSuccess(enabled bool, summary, body string) {

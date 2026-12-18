@@ -2,6 +2,17 @@ package session
 
 import "testing"
 
+func TestTrimPreservesRecognizedHotwordSymbols(t *testing.T) {
+	for input, want := range map[string]string{
+		"请用 C++。": "请用 C++", "使用c#！ ": "使用c#", "看到 C。": "看到 C",
+		"测试 Redis！": "测试 Redis", "旧规则 C++?": "旧规则 C++", "没有匹配 D++。": "没有匹配 D",
+	} {
+		if got := stripTrailingSymbols(input, "C++", "C#", "Redis"); got != want {
+			t.Errorf("%q: got %q, want %q", input, got, want)
+		}
+	}
+}
+
 func TestStripTrailingSymbols(t *testing.T) {
 	cases := []struct {
 		name string

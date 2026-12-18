@@ -28,10 +28,8 @@ func (a *App) setupTray() {
 
 	menu.AddSeparator()
 
-	a.engineItem = menu.Add("", nil)
-	a.engineItem.SetDisabled(true)
-	a.correctionItem = menu.Add("", nil)
-	a.correctionItem.SetDisabled(true)
+	a.modeItem = menu.Add("", nil)
+	a.modeItem.SetDisabled(true)
 	a.refreshInfoLines()
 
 	menu.AddSeparator()

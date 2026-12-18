@@ -31,12 +31,11 @@ type App struct {
 
 	// tray and the menu-item handles are created in setupTray and updated live
 	// from menu callbacks and the recording state-change callback.
-	tray           *systray.SystemTray
-	statusItem     *systray.MenuItem
-	hotkeyItem     *systray.MenuItem
-	engineItem     *systray.MenuItem
-	correctionItem *systray.MenuItem
-	reloadMu       sync.Mutex
+	tray       *systray.SystemTray
+	statusItem *systray.MenuItem
+	hotkeyItem *systray.MenuItem
+	modeItem   *systray.MenuItem
+	reloadMu   sync.Mutex
 }
 
 // NewApp constructs the daemon UI: it initializes the global hotkey handler,
@@ -151,28 +150,10 @@ func (a *App) toggleHotkey() {
 
 func (a *App) refreshInfoLines() {
 	a.mu.Lock()
-	engine := a.cfg.Engine
-	mode := config.NormalizeCorrectionMode(a.cfg.CorrectionMode)
+	mode := a.cfg.ModeLabel()
 	a.mu.Unlock()
-	if a.engineItem != nil {
-		a.engineItem.SetLabel("引擎: " + engine)
-	}
-	if a.correctionItem != nil {
-		a.correctionItem.SetLabel("纠错: " + correctionModeLabel(mode))
-	}
-}
-
-// correctionModeLabel maps a mode id to its Chinese display name.
-func correctionModeLabel(mode string) string {
-	switch mode {
-	case config.CorrectionModeLocal:
-		return "本地"
-	case config.CorrectionModeLLM:
-		return "LLM"
-	case config.CorrectionModeCombined:
-		return "本地+LLM"
-	default:
-		return "关闭"
+	if a.modeItem != nil {
+		a.modeItem.SetLabel("识别模式: " + mode)
 	}
 }
 

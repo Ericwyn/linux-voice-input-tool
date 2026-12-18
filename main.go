@@ -225,10 +225,9 @@ func main() {
 	}
 
 	log.Printf("Config file: %s", config.ConfigPath())
-	log.Printf("Engine: %s", cfg.Engine)
+	log.Printf("Mode: %s", cfg.Mode)
 
-	// The utility subcommands do not need a working engine, so handle them
-	// before the whisper API-key gate below.
+	// Utilities do not initialize PortAudio or ASR models.
 	switch mode {
 	case modeDownloadModels:
 		runDownloadModels(cfg)
@@ -244,24 +243,6 @@ func main() {
 		return
 	}
 
-	switch cfg.Engine {
-	case "sherpa":
-		log.Printf("Sherpa encoder: %s", cfg.Sherpa.Encoder)
-		log.Printf("Sherpa threads: %d", cfg.Sherpa.NumThreads)
-	case "sensevoice":
-		log.Printf("SenseVoice model: %s", cfg.SenseVoice.Model)
-		log.Printf("SenseVoice language=%s itn=%v threads=%d previewMs=%d",
-			cfg.SenseVoice.Language, cfg.SenseVoice.UseITN, cfg.SenseVoice.NumThreads, cfg.SenseVoice.PreviewIntervalMs)
-	default:
-		// Online engines (whisper): require an API key outside daemon mode.
-		if cfg.Whisper.Key == "" && mode != modeDaemon {
-			fmt.Printf("请先配置 API Key，编辑配置文件: %s\n", config.ConfigPath())
-			os.Exit(1)
-		}
-		log.Printf("Whisper base URL: %s", cfg.Whisper.BaseURL)
-		log.Printf("Whisper model: %s", cfg.Whisper.Model)
-	}
-
 	switch mode {
 	case modeTest:
 		runTestMode(cfg)
@@ -272,27 +253,7 @@ func main() {
 	}
 }
 
-// runDownloadModels downloads every local model required by the live config:
-// the selected recognition engine plus the selected correction strategy when
-// corrections are enabled. Recognition and correction models have different
-// base directories, so they are processed as separate download groups.
 func runDownloadModels(cfg *config.Config) {
-	groups, err := models.RequiredDownloads(models.DownloadRequest{
-		EngineName:         cfg.Engine,
-		EngineBaseDir:      cfg.ModelBaseDir(),
-		CorrectionsEnabled: cfg.UseLocalCorrection(),
-		CorrectionStrategy: cfg.Corrections.Strategy,
-		CorrectionBaseDir:  cfg.CorrectionsModelDir(),
-	})
-	if err != nil {
-		fmt.Printf("模型配置错误: %v\n", err)
-		os.Exit(1)
-	}
-	if len(groups) == 0 {
-		fmt.Printf("当前引擎为 %q，且未启用神经纠错，无需下载本地模型。\n", cfg.Engine)
-		return
-	}
-
 	// Milestone messages print on their own line; byte-level progress refreshes
 	// in place with a carriage return. inProgress tracks whether the cursor is
 	// currently sitting on an unfinished progress line, so a milestone can break
@@ -311,20 +272,18 @@ func runDownloadModels(cfg *config.Config) {
 		inProgress = true
 	}
 
-	for _, group := range groups {
-		fmt.Printf("%s目录: %s\n", group.Label, group.BaseDir)
-		if err := models.DownloadMissing(context.Background(), group.BaseDir, group.Models, status, progress); err != nil {
-			if inProgress {
-				fmt.Println()
-				inProgress = false
-			}
-			fmt.Printf("下载失败: %v\n", err)
-			os.Exit(1)
-		}
+	fmt.Printf("%s模式 · 模型目录: %s\n", cfg.ModeLabel(), cfg.ModelBaseDir())
+	if err := models.DownloadMissing(context.Background(), cfg.ModelBaseDir(), cfg.Models(), status, progress); err != nil {
 		if inProgress {
 			fmt.Println()
 			inProgress = false
 		}
+		fmt.Printf("下载失败: %v\n", err)
+		os.Exit(1)
+	}
+	if inProgress {
+		fmt.Println()
+		inProgress = false
 	}
 
 	// Local engines also link the sherpa-onnx native shared libraries. Populate
@@ -419,9 +378,9 @@ func printUsage() {
 
 选项:
   --record           触发录音开关：有守护进程则转发给它，否则独立运行一次
-  --daemon           以常驻守护进程运行（系统托盘 + 全局热键；配置通过编辑配置文件后在托盘“重载配置”生效）
+  --daemon           以常驻守护进程运行（系统托盘 + 全局热键）
   --test             测试模式：录音 3 秒并识别，用于验证配置是否正确
-  --download-models  下载当前配置所需的识别模型、纠错模型与运行库
+  --download-models  下载所选模式需要的本地模型与运行库
   --check-config     检查配置与环境依赖，并打印报告
   --stats            查看统计；可附加 --days N 或 --month YYYY-MM
   -v, --version      显示版本号
@@ -490,7 +449,7 @@ func runStandalone(cfg *config.Config) {
 	controller.StopAndTranscribe()
 }
 
-// runDaemon starts the resident background process: it preloads models, listens
+// runDaemon starts the resident background process: it preloads SenseVoice, listens
 // on the socket for forwarded toggles, registers the global hotkey, and runs
 // the systray-based app whose tray menu drives all interaction.
 func runDaemon(cfg *config.Config) {
@@ -602,8 +561,7 @@ func runTestMode(cfg *config.Config) {
 		log.Fatalf("Failed to start recording: %v", err)
 	}
 
-	// Feed audio frames to the session while recording. For engines without a
-	// streaming stage (e.g. whisper) FeedAudio is a no-op.
+	// Feed the same preview path as the daemon.
 	feedDone := make(chan struct{})
 	go func() {
 		defer close(feedDone)
@@ -620,8 +578,7 @@ func runTestMode(cfg *config.Config) {
 	}
 	<-feedDone
 
-	// The per-stage timing (streaming/offline/punctuation) is logged inside the
-	// sherpa engine's Finish and surfaces here via the stderr MultiWriter.
+	// Measure final recognition separately from recording.
 	fmt.Println("[TEST] 开始识别...")
 	startTime := time.Now()
 	text, err := sess.Finish(recorder)
@@ -629,42 +586,13 @@ func runTestMode(cfg *config.Config) {
 		log.Fatalf("Transcription failed: %v", err)
 	}
 
-	text = applyConfiguredCorrections(cfg, text)
+	if cfg.Mode == config.Accurate && sess.FinalModel() == "sensevoice" {
+		fmt.Println("[TEST] Qwen 不可用，已回退 SenseVoice")
+	}
+	text = corrector.New(cfg.Dictionary).Correct(text)
 	if text == "" {
 		fmt.Println("[TEST] 识别结果: (空，未识别到内容)")
 	} else {
 		fmt.Printf("[TEST] 识别结果 (总耗时 %dms): %s\n", time.Since(startTime).Milliseconds(), text)
 	}
-}
-
-// applyConfiguredCorrections gives --test the same final-text behavior as the
-// daemon/controller path while keeping the audio test setup independent of the
-// session package. Every failure is fail-open and leaves the recognition text
-// available for diagnostics.
-func applyConfiguredCorrections(cfg *config.Config, text string) string {
-	if text == "" || cfg == nil || !cfg.UseLocalCorrection() {
-		return text
-	}
-	service, err := corrector.NewServiceFromConfig(cfg)
-	if err != nil {
-		log.Printf("Test-mode correction setup failed: %v", err)
-		return text
-	}
-	defer service.Close()
-
-	ctx := context.Background()
-	cancel := func() {}
-	if cfg.Corrections.TimeoutMs > 0 {
-		ctx, cancel = context.WithTimeout(ctx, time.Duration(cfg.Corrections.TimeoutMs)*time.Millisecond)
-	}
-	result := service.Correct(ctx, text)
-	cancel()
-	for _, failure := range result.Failures {
-		log.Printf("Test-mode correction strategy %s failed: %v", failure.Strategy, failure.Err)
-	}
-	if result.Text != text {
-		fmt.Printf("[TEST] 纠错结果 (%dms, %s): %s\n",
-			result.Duration.Milliseconds(), strings.Join(result.Applied, ","), result.Text)
-	}
-	return result.Text
 }

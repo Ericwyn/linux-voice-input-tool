@@ -33,39 +33,8 @@ func Run(cfg *config.Config) []Result {
 	results = append(results, checkCommands()...)
 	results = append(results, checkConfigFile())
 	results = append(results, checkEngine(cfg)...)
-	results = append(results, checkCorrections(cfg)...)
 
 	return results
-}
-
-// checkCorrections validates only opt-in model data. The application already
-// links ONNX Runtime through sherpa-onnx, and the correction runner can locate
-// that loaded library in plain development builds as well as packaged ones.
-func checkCorrections(cfg *config.Config) []Result {
-	if cfg == nil || !cfg.UseLocalCorrection() {
-		return nil
-	}
-	if cfg.Corrections.Strategy == "" {
-		return []Result{{Name: "中文纠错", OK: true,
-			Detail: fmt.Sprintf("已启用（仅用户词典：%s）", cfg.CorrectionsDictPath())}}
-	}
-	paths, err := cfg.CorrectionModelPaths(cfg.Corrections.Strategy)
-	if err != nil {
-		return []Result{{Name: "中文纠错模型", OK: false, Detail: err.Error()}}
-	}
-	var missing []string
-	for _, path := range []string{paths.Model, paths.Vocab} {
-		if info, statErr := os.Stat(path); statErr != nil || info.IsDir() || info.Size() == 0 {
-			missing = append(missing, path)
-		}
-	}
-	if len(missing) > 0 {
-		return []Result{{Name: "中文纠错模型", OK: false,
-			Detail: fmt.Sprintf("策略 %s 缺失 %d 个文件；运行 --download-models 或点托盘“下载模型”：\n    - %s",
-				cfg.Corrections.Strategy, len(missing), strings.Join(missing, "\n    - "))}}
-	}
-	return []Result{{Name: "中文纠错模型", OK: true,
-		Detail: fmt.Sprintf("%s 已就绪（%s）", cfg.Corrections.Strategy, filepath.Dir(paths.Model))}}
 }
 
 // AllOK reports whether every result passed.
@@ -207,38 +176,21 @@ func checkConfigFile() Result {
 }
 
 func checkEngine(cfg *config.Config) []Result {
-	if cfg.Engine == "whisper" {
-		if cfg.Whisper.Key == "" {
-			return []Result{{Name: "whisper 引擎", OK: false,
-				Detail: "未配置 API Key，在线识别无法工作"}}
+	results := []Result{checkSherpaLibrary()}
+	for _, m := range cfg.Models() {
+		missing := models.Check(cfg.ModelBaseDir(), []models.Model{m})
+		detail := filepath.Join(cfg.ModelBaseDir(), m.Dir)
+		ok := len(missing) == 0
+		if !ok {
+			detail = fmt.Sprintf("缺少或损坏 %d 个文件，如 %s；请下载模型", len(missing), missing[0].Path)
+		} else if m.Dir == models.QwenDir {
+			if err := models.VerifyQwen(detail); err != nil {
+				ok = false
+				detail = err.Error()
+			}
 		}
-		return []Result{{Name: "whisper 引擎", OK: true,
-			Detail: "API Key 已配置"}}
+		results = append(results, Result{Name: m.Label, OK: ok, Detail: detail})
 	}
-
-	// Local engines (sherpa / sensevoice) both link the sherpa-onnx C library
-	// and load model files. Check the native library first: without it the
-	// engine cannot run at all, so it is the more fundamental dependency and is
-	// reported ahead of the models.
-	var results []Result
-	results = append(results, checkSherpaLibrary())
-
-	label := "sherpa 模型"
-	if cfg.Engine == "sensevoice" {
-		label = "SenseVoice 模型"
-	}
-	baseDir := cfg.ModelBaseDir()
-	missing := models.Check(baseDir, models.ForEngine(cfg.Engine))
-	if len(missing) == 0 {
-		results = append(results, Result{Name: label, OK: true,
-			Detail: fmt.Sprintf("全部就绪（%s）", baseDir)})
-		return results
-	}
-	detail := fmt.Sprintf("缺失 %d 个文件（运行 --download-models 或点托盘“下载模型”）:", len(missing))
-	for _, item := range missing {
-		detail += fmt.Sprintf("\n    - %s: %s", item.Model, item.Path)
-	}
-	results = append(results, Result{Name: label, OK: false, Detail: detail})
 	return results
 }
 
@@ -298,11 +250,11 @@ func checkSherpaLibrary() Result {
 	}
 
 	if len(unresolved) > 0 {
-		detail := fmt.Sprintf("缺少 %d 个 sherpa-onnx 库，本地引擎（sherpa / sensevoice）无法运行：", len(unresolved))
+		detail := fmt.Sprintf("缺少 %d 个 sherpa-onnx 库，本地识别无法运行：", len(unresolved))
 		for _, lib := range unresolved {
 			detail += fmt.Sprintf("\n    - %s", lib)
 		}
-		detail += "\n  请通过源码重新编译（go build 会自动引入该库），或改用 whisper 在线引擎。"
+		detail += "\n  请通过源码重新编译（go build 会自动引入该库），或重新安装完整分发包。"
 		return Result{Name: name, OK: false, Detail: detail}
 	}
 
