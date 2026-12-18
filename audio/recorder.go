@@ -3,6 +3,7 @@ package audio
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -10,9 +11,15 @@ import (
 	"github.com/gordonklaus/portaudio"
 )
 
+type captureStream interface {
+	Stop() error
+	Close() error
+}
+
 type Recorder struct {
 	sampleRate  int
-	stream      *portaudio.Stream
+	streamMu    sync.Mutex // serializes Start/Stop, never needed by PortAudio callbacks
+	stream      captureStream
 	buffer      []int16
 	mu          sync.Mutex
 	recording   bool
@@ -20,10 +27,7 @@ type Recorder struct {
 }
 
 func NewRecorder(sampleRate int) *Recorder {
-	return &Recorder{
-		sampleRate:  sampleRate,
-		AudioStream: make(chan []float32, 64),
-	}
+	return &Recorder{sampleRate: sampleRate}
 }
 
 func Init() error {
@@ -43,64 +47,65 @@ func int16ToFloat32(samples []int16) []float32 {
 }
 
 func (r *Recorder) Start() error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	r.streamMu.Lock()
+	defer r.streamMu.Unlock()
 
-	if r.recording {
+	if r.stream != nil {
 		return fmt.Errorf("already recording")
 	}
 
-	r.buffer = make([]int16, 0, r.sampleRate*60)
-
-	frameSize := 1024
-
-	stream, err := portaudio.OpenDefaultStream(1, 0, float64(r.sampleRate), frameSize, func(in []int16) {
-		chunk := make([]int16, len(in))
-		copy(chunk, in)
-
-		r.mu.Lock()
-		if r.recording {
-			r.buffer = append(r.buffer, chunk...)
-		}
-		r.mu.Unlock()
-
-		select {
-		case r.AudioStream <- int16ToFloat32(chunk):
-		default:
-		}
-	})
+	stream, err := portaudio.OpenDefaultStream(1, 0, float64(r.sampleRate), 1024, r.capture)
 	if err != nil {
 		return fmt.Errorf("open audio stream: %w", err)
 	}
-
-	r.stream = stream
+	r.mu.Lock()
+	r.buffer = make([]int16, 0, r.sampleRate*60)
+	r.AudioStream = make(chan []float32, 64)
 	r.recording = true
-	return stream.Start()
+	r.mu.Unlock()
+	if err := stream.Start(); err != nil {
+		r.endCapture()
+		return errors.Join(err, stream.Close())
+	}
+	r.stream = stream
+	return nil
+}
+
+// PortAudio reuses in after this callback. Copy both representations here;
+// serialize the non-blocking preview send with closing the channel in Stop.
+func (r *Recorder) capture(in []int16) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.recording {
+		return
+	}
+	r.buffer = append(r.buffer, in...)
+	select {
+	case r.AudioStream <- int16ToFloat32(in):
+	default:
+	}
+}
+
+func (r *Recorder) endCapture() {
+	r.mu.Lock()
+	r.recording = false
+	close(r.AudioStream)
+	r.mu.Unlock()
 }
 
 func (r *Recorder) Stop() error {
-	r.mu.Lock()
-	if !r.recording {
-		r.mu.Unlock()
+	r.streamMu.Lock()
+	defer r.streamMu.Unlock()
+	if r.stream == nil {
 		return fmt.Errorf("not recording")
 	}
+	r.endCapture()
 
-	stream := r.stream
-	r.recording = false
+	// Always close the native handle, even if the input device disconnected.
+	// Do not hold mu while the native stream waits for callbacks to return.
+	err := errors.Join(r.stream.Stop(), r.stream.Close())
 	r.stream = nil
-	r.mu.Unlock()
-
-	if stream != nil {
-		if err := stream.Stop(); err != nil {
-			return err
-		}
-		if err := stream.Close(); err != nil {
-			return err
-		}
-	}
-
-	close(r.AudioStream)
-	return nil
+	return err
 }
 
 // GetSamplesFloat32 returns the recorded audio buffer as float32 samples in range [-1, 1].
