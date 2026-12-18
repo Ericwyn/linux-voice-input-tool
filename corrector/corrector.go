@@ -14,7 +14,6 @@ package corrector
 
 import (
 	"bufio"
-	"context"
 	"io"
 	"os"
 	"sort"
@@ -58,17 +57,6 @@ type Corrector struct {
 func New(path string) *Corrector {
 	return &Corrector{path: path}
 }
-
-// Name implements Strategy.
-func (c *Corrector) Name() string { return "dictionary" }
-
-// Apply adapts the dictionary corrector to the service Strategy interface.
-func (c *Corrector) Apply(_ context.Context, text string) (string, error) {
-	return c.Correct(text), nil
-}
-
-// Close implements Strategy. The dictionary owns no persistent file handle.
-func (c *Corrector) Close() error { return nil }
 
 // Correct returns text with every configured variant replaced by its correct
 // spelling. It first hot-reloads the dictionary if the file changed on disk,
