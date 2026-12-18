@@ -13,6 +13,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"linux-voice-input/corrector"
 	"linux-voice-input/models"
 )
 
@@ -88,17 +89,18 @@ type NotificationsConfig struct {
 }
 
 type Config struct {
-	Mode                  string              `yaml:"mode"`
-	SenseVoice            SenseVoiceConfig    `yaml:"sensevoice"`
-	Qwen                  QwenConfig          `yaml:"qwen3_asr"`
-	Audio                 AudioConfig         `yaml:"audio"`
-	Notifications         NotificationsConfig `yaml:"notifications"`
-	Statistics            StatisticsConfig    `yaml:"statistics"`
-	Dictionary            string              `yaml:"dictionary,omitempty"`
-	RestoreClipboard      bool                `yaml:"restore_clipboard"`
-	RemoveTrailingSymbols bool                `yaml:"remove_trailing_symbols"`
-	Hotkey                string              `yaml:"hotkey"`
-	HotkeyEnabled         bool                `yaml:"hotkey_enabled"`
+	Mode                  string                 `yaml:"mode"`
+	SenseVoice            SenseVoiceConfig       `yaml:"sensevoice"`
+	Qwen                  QwenConfig             `yaml:"qwen3_asr"`
+	Audio                 AudioConfig            `yaml:"audio"`
+	Notifications         NotificationsConfig    `yaml:"notifications"`
+	Statistics            StatisticsConfig       `yaml:"statistics"`
+	Dictionary            string                 `yaml:"dictionary,omitempty"`
+	Replacements          corrector.Replacements `yaml:"replacements,omitempty"`
+	RestoreClipboard      bool                   `yaml:"restore_clipboard"`
+	RemoveTrailingSymbols bool                   `yaml:"remove_trailing_symbols"`
+	Hotkey                string                 `yaml:"hotkey"`
+	HotkeyEnabled         bool                   `yaml:"hotkey_enabled"`
 	revision              [32]byte
 }
 

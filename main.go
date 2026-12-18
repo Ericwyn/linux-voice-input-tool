@@ -600,6 +600,7 @@ func runTestMode(cfg *config.Config) {
 		fmt.Println("[TEST] Qwen 不可用，已回退 SenseVoice")
 	}
 	text = corrector.New(cfg.Dictionary).Correct(text)
+	text = cfg.Replacements.Apply(text)
 	if text == "" {
 		fmt.Println("[TEST] 识别结果: (空，未识别到内容)")
 	} else {

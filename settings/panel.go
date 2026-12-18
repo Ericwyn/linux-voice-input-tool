@@ -15,6 +15,7 @@ import (
 
 	"linux-voice-input/assets"
 	"linux-voice-input/config"
+	"linux-voice-input/corrector"
 	"linux-voice-input/doctor"
 	"linux-voice-input/models"
 	"linux-voice-input/portal"
@@ -77,6 +78,7 @@ type panel struct {
 	tab     *ui.Signal[int]
 
 	mode, words, dir, hotkey, language  *ui.Signal[string]
+	replacements                        *ui.Signal[string]
 	preview, maxInterval, backoff       *ui.Signal[string]
 	threads, qthreads                   *ui.Signal[string]
 	listen, restore, trim, itn, collect *ui.Signal[bool]
@@ -106,7 +108,7 @@ func newPanel(cfg *config.Config, control Control) *panel {
 	p := &panel{
 		control: control, tab: ui.NewSignal(0),
 		startOnLogin: ui.NewSignal(false), startupError: text(),
-		mode: text(), words: text(), dir: text(), hotkey: text(), language: text(),
+		mode: text(), words: text(), replacements: text(), dir: text(), hotkey: text(), language: text(),
 		preview: text(), maxInterval: text(), backoff: text(), threads: text(), qthreads: text(),
 		listen: ui.NewSignal(false), restore: ui.NewSignal(false), trim: ui.NewSignal(false), itn: ui.NewSignal(false), collect: ui.NewSignal(false),
 		status: text(), progress: text(), checks: text(), counts: text(), busy: ui.NewSignal(false), downloading: ui.NewSignal(false), refresh: ui.NewSignal(0),
@@ -135,6 +137,7 @@ func (p *panel) reset(c *config.Config) {
 	}
 	p.mode.Set(c.Mode)
 	p.words.Set(strings.Join(c.Qwen.Hotwords, "\n"))
+	p.replacements.Set(c.Replacements.String())
 	p.dir.Set(c.ModelBaseDir())
 	p.hotkey.Set(c.Hotkey)
 	p.language.Set(c.SenseVoice.Language)
@@ -191,6 +194,10 @@ func (p *panel) draft() (*config.Config, error) {
 		return nil, fmt.Errorf("退避系数需填写数字")
 	}
 	c.Qwen.Hotwords = []string{p.words.Peek()}
+	c.Replacements, err = corrector.ParseReplacements(p.replacements.Peek())
+	if err != nil {
+		return nil, err
+	}
 	if err = c.Validate(); err != nil {
 		return nil, err
 	}
@@ -226,6 +233,7 @@ func (p *panel) save() {
 		startupErr = p.startup.save(p.startOnLogin.Peek())
 	}
 	p.words.Set(strings.Join(c.Qwen.Hotwords, "\n"))
+	p.replacements.Set(c.Replacements.String())
 	p.dir.Set(c.ModelBaseDir())
 	p.busy.Set(true)
 	p.status.Set("已保存，正在通知守护进程…")

@@ -107,6 +107,15 @@ func (p *panel) recognition() {
 				}
 				return "为 Qwen3-ASR 提示正确写法。"
 			}, "Golang\nRedis\n线程池", "每行一词，也可用逗号分隔")
+			editor("强制替换", p.replacements, height, func() string {
+				n := 0
+				for line := range strings.SplitSeq(p.replacements.Get(), "\n") {
+					if strings.TrimSpace(line) != "" {
+						n++
+					}
+				}
+				return fmt.Sprintf("%d 条规则", n)
+			}, func() string { return "两种模式均生效，只替换最终文字。" }, "金牌模型,精排模型\n瑞迪斯,Redis", "每行一条：原词,纠错词")
 		})
 		ui.Text(p.readiness).Style(muted)
 	})

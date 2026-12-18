@@ -51,3 +51,39 @@ func TestPanelRoundTrip(t *testing.T) {
 		t.Fatal("invalid hotword accepted")
 	}
 }
+
+func TestReplacementDraftAndPersistence(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	cfg := config.DefaultConfig()
+	p := newPanel(cfg, nil)
+	p.replacements.Set("金牌模型，精排模型\n瑞迪斯,Redis")
+	updated, err := p.draft()
+	if err != nil || !cfg.Replacements.IsZero() {
+		t.Fatal("mutated initial settings", err)
+	}
+	if err = config.Save(updated); err != nil {
+		t.Fatal(err)
+	}
+	p.reload()
+	if p.replacements.Peek() != "金牌模型,精排模型\n瑞迪斯,Redis" || p.base.Replacements.Apply("金牌模型") != "精排模型" {
+		t.Fatal("lost rules", p.status.Peek(), p.replacements.Peek())
+	}
+	p.replacements.Set("invalid")
+	if _, err = p.draft(); err == nil {
+		t.Fatal("accepted malformed rule")
+	}
+	p.replacements.Set("")
+	updated, err = p.draft()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = config.Save(updated); err != nil {
+		t.Fatal(err)
+	}
+	p.reload()
+	if !p.base.Replacements.IsZero() {
+		t.Fatal("failed to clear rules")
+	}
+}

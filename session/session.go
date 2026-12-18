@@ -8,6 +8,7 @@ package session
 import (
 	"errors"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -524,6 +525,8 @@ func (c *Controller) transcribe(recorder *audio.Recorder, activeSession engine.S
 	return c.finalize(text, activeSession.FinalModel())
 }
 
+// Run deterministic replacements last, in both modes and on fallback. This
+// preserves punctuation intentionally added by the user, e.g. C++ or C#.
 func (c *Controller) finalize(text, model string) transcriptionResult {
 	finalText := c.dictionary.Correct(text)
 	var applied []string
@@ -531,11 +534,15 @@ func (c *Controller) finalize(text, model string) transcriptionResult {
 		applied = []string{"dictionary"}
 	}
 	if c.cfg.RemoveTrailingSymbols {
-		var protected []string
+		protected := c.cfg.Replacements.ProtectedSources()
 		if model == "qwen3_asr" {
-			protected = c.cfg.Qwen.Hotwords
+			protected = slices.Concat(protected, c.cfg.Qwen.Hotwords)
 		}
 		finalText = stripTrailingSymbols(finalText, protected...)
+	}
+	if replaced := c.cfg.Replacements.Apply(finalText); replaced != finalText {
+		finalText = replaced
+		applied = append(applied, "replacement")
 	}
 	return transcriptionResult{RawText: text, Text: finalText, AppliedStrategies: applied}
 }
