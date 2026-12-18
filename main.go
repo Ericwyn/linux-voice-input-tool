@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -75,6 +76,39 @@ func sendCommand(sock, command string) bool {
 
 	_, _ = io.WriteString(conn, command+"\n")
 	return true
+}
+
+func readCommand(r io.Reader) string {
+	line, _ := bufio.NewReader(io.LimitReader(r, 64)).ReadString('\n')
+	return strings.TrimSpace(line)
+}
+
+// The old daemon closes without an acknowledgement. Never report that as applied.
+func control(command string) (bool, error) {
+	conn, err := net.DialTimeout("unix", socketPath(), time.Second)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(25 * time.Second))
+	if _, err = fmt.Fprintln(conn, command); err != nil {
+		return true, err
+	}
+	reply, err := io.ReadAll(io.LimitReader(conn, 4096))
+	if err != nil {
+		return true, err
+	}
+	switch msg := strings.TrimSpace(string(reply)); msg {
+	case "ok":
+		return true, nil
+	case "":
+		return true, errors.New("旧实例未确认，请重启守护进程")
+	default:
+		return true, errors.New(msg)
+	}
 }
 
 // listenSocket binds the control socket. A socket file that still accepts
@@ -431,17 +465,18 @@ func runStandalone(cfg *config.Config) {
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 
 	go func() {
-		conn, err := listener.Accept()
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		buf := make([]byte, 64)
-		n, _ := conn.Read(buf)
-		cmd := strings.TrimSpace(string(buf[:n]))
-		// Any recognized command (toggle/stop) ends this one-shot recording.
-		if cmd == "toggle" || cmd == "stop" {
-			close(stopCh)
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+			cmd := readCommand(conn)
+			conn.Close()
+			if cmd == "toggle" || cmd == "stop" {
+				close(stopCh)
+				return
+			}
 		}
 	}()
 
@@ -491,9 +526,8 @@ func runDaemon(cfg *config.Config) {
 		log.Printf("Model preload failed (will retry lazily): %v", err)
 	}
 
-	go acceptToggleLoop(listener, controller)
-
 	app := ui.NewApp(cfg, controller)
+	go acceptToggleLoop(listener, controller, app.Reload)
 	go handleSignals(app)
 
 	app.Run()
@@ -502,7 +536,7 @@ func runDaemon(cfg *config.Config) {
 
 // acceptToggleLoop serves the daemon's remote-control socket. Each accepted
 // connection sends one command; "toggle" drives the shared controller.
-func acceptToggleLoop(listener net.Listener, controller *session.Controller) {
+func acceptToggleLoop(listener net.Listener, controller *session.Controller, reload func() error) {
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
@@ -510,12 +544,25 @@ func acceptToggleLoop(listener net.Listener, controller *session.Controller) {
 		}
 		go func(c net.Conn) {
 			defer c.Close()
-			buf := make([]byte, 64)
-			n, _ := c.Read(buf)
-			cmd := strings.TrimSpace(string(buf[:n]))
-			if cmd == "toggle" || cmd == "stop" {
+			_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+			cmd := readCommand(c)
+			var err error
+			switch cmd {
+			case "toggle", "stop":
 				controller.Toggle()
+				return
+			case "reload":
+				err = reload()
+			case "flush":
+				err = controller.FlushStatistics()
+			default:
+				return
 			}
+			if err != nil {
+				fmt.Fprintln(c, err)
+				return
+			}
+			fmt.Fprintln(c, "ok")
 		}(conn)
 	}
 }

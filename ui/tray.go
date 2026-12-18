@@ -7,26 +7,7 @@ import (
 	"linux-voice-input/version"
 )
 
-// setupTray builds the system tray icon and its context menu, storing handles to
-// the items that update at runtime (status, hotkey checkbox, info lines). The
-// tray is intentionally minimal: engine/correction selection, model download,
-// environment check and statistics all moved to the "设置" web panel. The menu
-// layout is:
-//
-//	状态: 空闲                 (disabled when idle; clickable to cancel while recording)
-//	---
-//	启用热键监听               (checkbox)
-//	---
-//	引擎: <name>               (disabled info line; change in settings)
-//	纠错: <mode>               (disabled info line; change in settings)
-//	---
-//	设置 / 打开配置目录 / 重载配置
-//	---
-//	Linux Voice Input x.y.z    (disabled; shows the running version)
-//	退出
-//
-// All click callbacks run on gogpu/systray's D-Bus goroutine; handlers that do
-// slow work (reload, open browser) dispatch to their own goroutines.
+// setupTray keeps the resident tray independent of the settings window.
 func (a *App) setupTray() {
 	tray := systray.New()
 	menu := systray.NewMenu()
@@ -47,9 +28,6 @@ func (a *App) setupTray() {
 
 	menu.AddSeparator()
 
-	// Engine and correction are shown as read-only info lines reflecting the
-	// current config; changing them (and model download / env check / stats) now
-	// lives in the "设置" web panel, keeping the tray minimal.
 	a.engineItem = menu.Add("", nil)
 	a.engineItem.SetDisabled(true)
 	a.correctionItem = menu.Add("", nil)
@@ -58,7 +36,6 @@ func (a *App) setupTray() {
 
 	menu.AddSeparator()
 
-	menu.Add("设置", func() { a.openSettings() })
 	menu.Add("打开配置目录", func() { a.openConfigDir() })
 	menu.Add("重载配置", func() { a.reloadConfig() })
 
