@@ -158,6 +158,19 @@ func group(label string, fn func()) {
 }
 
 func (p *panel) general() {
+	group("启动", func() {
+		ui.Row().Style(row).Children(func() {
+			ui.Text("开机自启")
+			ui.Spacer()
+			ui.Switch(p.startOnLogin, "").Label("开机自启").Disabled(func() bool { return p.startupError.Get() != "" })
+		})
+		ui.Text(func() string {
+			if msg := p.startupError.Get(); msg != "" {
+				return msg
+			}
+			return "登录桌面后自动启动托盘，不弹出设置窗口。"
+		}).Style(muted)
+	})
 	group("热键与输入", func() {
 		toggle("启用全局热键", p.listen)
 		field("录音快捷键", p.hotkey)

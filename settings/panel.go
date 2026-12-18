@@ -81,6 +81,9 @@ type panel struct {
 	threads, qthreads                   *ui.Signal[string]
 	listen, restore, trim, itn, collect *ui.Signal[bool]
 	notifications                       []preference
+	startOnLogin                        *ui.Signal[bool]
+	startup                             startupState
+	startupError                        *ui.Signal[string]
 
 	status, progress, checks, counts *ui.Signal[string]
 	busy, downloading                *ui.Signal[bool]
@@ -102,6 +105,7 @@ func newPanel(cfg *config.Config, control Control) *panel {
 	text := func() *ui.Signal[string] { return ui.NewSignal("") }
 	p := &panel{
 		control: control, tab: ui.NewSignal(0),
+		startOnLogin: ui.NewSignal(false), startupError: text(),
 		mode: text(), words: text(), dir: text(), hotkey: text(), language: text(),
 		preview: text(), maxInterval: text(), backoff: text(), threads: text(), qthreads: text(),
 		listen: ui.NewSignal(false), restore: ui.NewSignal(false), trim: ui.NewSignal(false), itn: ui.NewSignal(false), collect: ui.NewSignal(false),
@@ -122,6 +126,13 @@ func newPanel(cfg *config.Config, control Control) *panel {
 
 func (p *panel) reset(c *config.Config) {
 	p.base = *c
+	startup, err := readStartup()
+	p.startup = startup
+	p.startOnLogin.Set(startup.enabled())
+	p.startupError.Set("")
+	if err != nil {
+		p.startupError.Set("无法读取开机自启项：" + err.Error())
+	}
 	p.mode.Set(c.Mode)
 	p.words.Set(strings.Join(c.Qwen.Hotwords, "\n"))
 	p.dir.Set(c.ModelBaseDir())
@@ -210,6 +221,10 @@ func (p *panel) save() {
 		return
 	}
 	p.base = *c
+	var startupErr error
+	if p.startupError.Peek() == "" {
+		startupErr = p.startup.save(p.startOnLogin.Peek())
+	}
 	p.words.Set(strings.Join(c.Qwen.Hotwords, "\n"))
 	p.dir.Set(c.ModelBaseDir())
 	p.busy.Set(true)
@@ -220,7 +235,9 @@ func (p *panel) save() {
 		if online {
 			msg = "已保存，下次录音生效"
 		}
-		if err != nil {
+		if startupErr != nil {
+			msg = "配置已保存，自启设置失败：" + startupErr.Error()
+		} else if err != nil {
 			msg = "已保存，重载提示：" + err.Error()
 		} else if len(models.Check(c.ModelBaseDir(), c.Models())) > 0 {
 			msg = "已保存，请在「模型与诊断」下载缺失文件"
