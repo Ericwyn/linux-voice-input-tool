@@ -54,12 +54,23 @@ if [ ! -d "$BUNDLE_DIR/lib" ]; then
 	exit 1
 fi
 
-BIN_DIR="$PREFIX/bin"
-APP_DIR="$PREFIX/share/$APP_NAME"                 # holds the binary + lib/
-DESKTOP_DIR="$PREFIX/share/applications"
-ICON_DIR="$PREFIX/share/icons/hicolor/512x512/apps"
+# DESTDIR is a packaging-only staging root. Never put it into the launch
+# command or symlink, and never update the host's caches while staging.
+DESTDIR="${DESTDIR:-}"
+PREFIX="${PREFIX%/}"
+if [[ "$PREFIX" != /* || ( -n "$DESTDIR" && "$DESTDIR" != /* ) ]]; then
+	echo '错误: PREFIX 和 DESTDIR 必须使用绝对路径。' >&2
+	exit 1
+fi
+APP_PATH="$PREFIX/share/$APP_NAME"
+# Debian keeps architecture-specific executables and private .so outside share.
+if [[ "$PREFIX" == /usr ]]; then APP_PATH="$PREFIX/lib/$APP_NAME"; fi
+APP_DIR="$DESTDIR$APP_PATH"
+BIN_DIR="$DESTDIR$PREFIX/bin"
+DESKTOP_DIR="$DESTDIR$PREFIX/share/applications"
+ICON_DIR="$DESTDIR$PREFIX/share/icons/hicolor/512x512/apps"
 
-INSTALLED_BIN="$APP_DIR/$APP_NAME"
+INSTALLED_BIN="$APP_PATH/$APP_NAME"
 SYMLINK="$BIN_DIR/$APP_NAME"
 ICON_DEST="$ICON_DIR/$APP_NAME.png"
 # The desktop entry name must equal the XDG portal app id
@@ -74,11 +85,16 @@ mkdir -p "$APP_DIR" "$BIN_DIR" "$DESKTOP_DIR" "$ICON_DIR"
 
 # Install the binary and its shared libraries as a unit. The lib/ dir is wiped
 # first so a reinstall never leaves a stale .so behind.
-install -m 0755 "$BUNDLE_DIR/$APP_NAME" "$INSTALLED_BIN"
+install -m 0755 "$BUNDLE_DIR/$APP_NAME" "$DESTDIR$INSTALLED_BIN"
 rm -rf "$APP_DIR/lib"
 mkdir -p "$APP_DIR/lib"
 cp -a "$BUNDLE_DIR/lib/." "$APP_DIR/lib/"
+chmod 0755 "$APP_DIR/lib"
 chmod 0644 "$APP_DIR"/lib/*.so 2>/dev/null || true
+
+if [ -f "$BUNDLE_DIR/LICENSE.mygo" ]; then
+	install -m 0644 "$BUNDLE_DIR/LICENSE.mygo" "$APP_DIR/LICENSE.mygo"
+fi
 
 # Icon is optional: install it only if the bundle carries one.
 if [ -f "$BUNDLE_DIR/icon.png" ]; then
@@ -111,6 +127,8 @@ chmod 0644 "$DESKTOP_FILE"
 # Drop the entry written by older versions under the previous name.
 rm -f "$LEGACY_DESKTOP_FILE"
 
+if [[ -n "$DESTDIR" ]]; then exit 0; fi
+
 # Refresh desktop/icon caches when the tools are available; ignore failures.
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$DESKTOP_DIR" || true
 command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t -f "$PREFIX/share/icons/hicolor" || true
@@ -122,7 +140,7 @@ echo "  命令链接: $SYMLINK"
 echo "  桌面项:   $DESKTOP_FILE"
 echo ""
 echo "在应用菜单搜索 “$DISPLAY_NAME” 即可以守护进程模式启动，"
-echo "或在终端运行 $APP_NAME --daemon。首次使用请运行 $APP_NAME --download-models 下载模型。"
+echo "或在终端运行 $APP_NAME --daemon。首次使用可运行 $APP_NAME --settings 选择模式、下载模型并设置热词。"
 case ":$PATH:" in
 	*":$BIN_DIR:"*) ;;
 	*) echo "提示: $BIN_DIR 不在 PATH 中，命令行使用前请将其加入 PATH。" ;;

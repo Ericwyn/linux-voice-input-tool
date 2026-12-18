@@ -3,3 +3,4 @@ linux-voice-input
 *.log
 __pycache__/
 *.py[cod]
+/dist/

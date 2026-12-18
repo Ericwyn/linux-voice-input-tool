@@ -34,17 +34,24 @@ while [ "$#" -gt 0 ]; do
 	esac
 done
 
+DESTDIR="${DESTDIR:-}"
+PREFIX="${PREFIX%/}"
+if [[ "$PREFIX" != /* || ( -n "$DESTDIR" && "$DESTDIR" != /* ) ]]; then
+	echo '错误: PREFIX 和 DESTDIR 必须使用绝对路径。' >&2
+	exit 1
+fi
 APP_DIR="$PREFIX/share/$APP_NAME"
+if [[ "$PREFIX" == /usr ]]; then APP_DIR="$PREFIX/lib/$APP_NAME"; fi
 SYMLINK="$PREFIX/bin/$APP_NAME"
 ICON_DEST="$PREFIX/share/icons/hicolor/512x512/apps/$APP_NAME.png"
 DESKTOP_FILE="$PREFIX/share/applications/io.github.ericwyn.LinuxVoiceInput.desktop"
 LEGACY_DESKTOP_FILE="$PREFIX/share/applications/$APP_NAME.desktop"
 
 echo "==> 卸载 $DISPLAY_NAME（前缀: $PREFIX）"
-rm -rf "$APP_DIR"
-rm -f "$SYMLINK"
-rm -f "$ICON_DEST"
-rm -f "$DESKTOP_FILE" "$LEGACY_DESKTOP_FILE"
+rm -rf "$DESTDIR$APP_DIR"
+rm -f "$DESTDIR$SYMLINK" "$DESTDIR$ICON_DEST"
+rm -f "$DESTDIR$DESKTOP_FILE" "$DESTDIR$LEGACY_DESKTOP_FILE"
+if [[ -n "$DESTDIR" ]]; then exit 0; fi
 
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$PREFIX/share/applications" || true
 command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t -f "$PREFIX/share/icons/hicolor" || true
