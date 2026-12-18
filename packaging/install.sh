@@ -101,6 +101,7 @@ Comment=Lightweight voice input daemon (tray + global hotkey)
 Comment[zh_CN]=轻量语音输入守护进程（托盘 + 全局热键）
 Exec=$INSTALLED_BIN --daemon
 Icon=$APP_NAME
+StartupWMClass=$APP_ID
 Terminal=false
 Categories=Utility;AudioVideo;
 Keywords=voice;speech;input;asr;

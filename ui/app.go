@@ -1,9 +1,11 @@
-// Package ui owns the persistent tray and hotkey handler.
+// Package ui owns the persistent tray and hotkey handler. Native settings run
+// in a short-lived process with a separate main-thread event loop.
 package ui
 
 import (
 	"fmt"
 	"log"
+	"os"
 	"os/exec"
 	"sync"
 	"time"
@@ -163,6 +165,21 @@ func (a *App) openConfigDir() {
 		log.Printf("open config dir failed: %v", err)
 		notify.NotifyAux("语音输入", "打开配置目录失败: "+err.Error(), true)
 	}
+}
+
+func (a *App) openSettings() {
+	go func() {
+		bin, err := os.Executable()
+		if err == nil {
+			cmd := exec.Command(bin, "--settings")
+			cmd.Stderr = os.Stderr
+			err = cmd.Run()
+		}
+		if err != nil {
+			log.Printf("open settings: %v", err)
+			notify.NotifyAux("语音输入", "无法打开设置："+err.Error(), true)
+		}
+	}()
 }
 
 // Reload is shared by the tray and the existing control socket. Rebinding an

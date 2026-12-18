@@ -34,6 +34,7 @@ func (a *App) setupTray() {
 
 	menu.AddSeparator()
 
+	menu.Add("设置", a.openSettings)
 	menu.Add("打开配置目录", func() { a.openConfigDir() })
 	menu.Add("重载配置", func() { a.reloadConfig() })
 
@@ -46,8 +47,13 @@ func (a *App) setupTray() {
 
 	menu.Add("退出", func() { a.Quit() })
 
+	// GNOME AppIndicator handles the click count itself: a single click opens
+	// its menu, a double click sends Activate (OnClick in gogpu/systray).
+	// Some hosts use SecondaryActivate (OnDoubleClick) instead.
 	tray.SetIcon(assets.TrayIconPNG).
 		SetTooltip("Linux Voice Input - 空闲").
+		OnClick(a.openSettings).
+		OnDoubleClick(a.openSettings).
 		SetMenu(menu).
 		Show()
 

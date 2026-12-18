@@ -23,6 +23,7 @@ import (
 	"linux-voice-input/input"
 	"linux-voice-input/models"
 	"linux-voice-input/session"
+	"linux-voice-input/settings"
 	"linux-voice-input/ui"
 	"linux-voice-input/version"
 )
@@ -227,8 +228,13 @@ func main() {
 	log.Printf("Config file: %s", config.ConfigPath())
 	log.Printf("Mode: %s", cfg.Mode)
 
-	// Utilities do not initialize PortAudio or ASR models.
+	// Utilities and settings do not initialize PortAudio or ASR models.
 	switch mode {
+	case modeSettings:
+		if err := settings.Run(cfg, control); err != nil {
+			log.Fatal(err)
+		}
+		return
 	case modeDownloadModels:
 		runDownloadModels(cfg)
 		return
@@ -340,6 +346,7 @@ const (
 	modeDownloadModels
 	modeCheckConfig
 	modeStats
+	modeSettings
 	modeVersion
 )
 
@@ -360,6 +367,8 @@ func parseMode(args []string) runMode {
 			return modeDownloadModels
 		case "--check-config":
 			return modeCheckConfig
+		case "--settings":
+			return modeSettings
 		case "--stats":
 			return modeStats
 		}
@@ -378,10 +387,11 @@ func printUsage() {
 
 选项:
   --record           触发录音开关：有守护进程则转发给它，否则独立运行一次
-  --daemon           以常驻守护进程运行（系统托盘 + 全局热键）
+  --daemon           以常驻守护进程运行（系统托盘 + 全局热键；原生设置窗口）
   --test             测试模式：录音 3 秒并识别，用于验证配置是否正确
   --download-models  下载所选模式需要的本地模型与运行库
   --check-config     检查配置与环境依赖，并打印报告
+  --settings         打开原生设置窗口（模式、热词、下载、诊断及统计）
   --stats            查看统计；可附加 --days N 或 --month YYYY-MM
   -v, --version      显示版本号
   -h, --help         显示本帮助信息（无参数时默认显示）

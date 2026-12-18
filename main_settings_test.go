@@ -12,6 +12,9 @@ import (
 func TestSettingsControlSocket(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
+	if parseMode([]string{"--settings"}) != modeSettings {
+		t.Fatal("settings not routed")
+	}
 	if ok, err := control("reload"); ok || err != nil {
 		t.Fatal(ok, err)
 	}
