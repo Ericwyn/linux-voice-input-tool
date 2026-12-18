@@ -16,15 +16,14 @@ import (
 	"time"
 )
 
-// Model describes one downloadable sherpa-onnx bundle. Dir is the top-level
-// directory contained in the tarball (extraction into the base directory
-// yields baseDir/Dir/...). Files lists the files that must exist for the model
-// to be considered present, relative to Dir.
+// Model describes one bundle under baseDir/Dir. SenseVoice ships as an
+// archive; Qwen has individually verified assets. Files are relative to Dir.
 type Model struct {
-	Label string
-	Dir   string
-	URL   string
-	Files []string
+	Label  string
+	Dir    string
+	URL    string
+	Files  []string
+	assets []asset
 }
 
 // All lists the three models used by the sherpa engine: streaming ASR (live
@@ -218,7 +217,7 @@ func Check(baseDir string, set []Model) []MissingFile {
 	for _, model := range set {
 		for _, file := range model.Files {
 			path := filepath.Join(baseDir, model.Dir, file)
-			if info, err := os.Stat(path); err != nil || info.Size() == 0 {
+			if !present(path, model, file) {
 				missing = append(missing, MissingFile{Model: model.Label, Path: path})
 			}
 		}
@@ -226,16 +225,20 @@ func Check(baseDir string, set []Model) []MissingFile {
 	return missing
 }
 
-// modelPresent reports whether all of a model's files already exist.
-func modelPresent(baseDir string, model Model) bool {
-	for _, file := range model.Files {
-		path := filepath.Join(baseDir, model.Dir, file)
-		if info, err := os.Stat(path); err != nil || info.Size() == 0 {
-			return false
+func present(path string, model Model, file string) bool {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return false
+	}
+	for _, a := range model.assets {
+		if a.Name == file {
+			return info.Size() == a.Size
 		}
 	}
 	return true
 }
+
+func modelPresent(baseDir string, model Model) bool { return len(Check(baseDir, []Model{model})) == 0 }
 
 // DownloadProgress reports byte-level download progress for one model bundle.
 // It tracks the compressed download stream (the actual network transfer), so
@@ -315,9 +318,8 @@ func (r *progressReader) Read(p []byte) (int, error) {
 //
 // Cancelling ctx aborts the in-flight transfer promptly: the underlying HTTP
 // request is bound to ctx, so an in-progress read returns a context error, and
-// the caller receives that error wrapped. A partially written file for the
-// interrupted model is left on disk; because Check/modelPresent treat an
-// incomplete bundle as missing, a later download simply retries it.
+// the caller receives that error wrapped. A partial file from an
+// interrupted request is not published. A later retry reuses complete files.
 func DownloadMissing(ctx context.Context, baseDir string, set []Model, status func(string), progress func(DownloadProgress)) error {
 	report := func(format string, args ...interface{}) {
 		if status != nil {
@@ -333,6 +335,19 @@ func DownloadMissing(ctx context.Context, baseDir string, set []Model, status fu
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if len(model.assets) > 0 {
+			for _, a := range model.assets {
+				dest := filepath.Join(baseDir, model.Dir, a.Name)
+				if a.valid(dest) {
+					continue
+				}
+				report("正在下载 %s · %s", model.Label, a.Name)
+				if err := a.download(ctx, dest, progress); err != nil {
+					return fmt.Errorf("%s: %w", a.Name, err)
+				}
+			}
+			continue
+		}
 		if modelPresent(baseDir, model) {
 			report("已存在，跳过: %s", model.Label)
 			continue
@@ -340,6 +355,9 @@ func DownloadMissing(ctx context.Context, baseDir string, set []Model, status fu
 		report("开始下载: %s", model.Label)
 		if err := downloadAndExtract(ctx, model.URL, baseDir, model.Label, progress); err != nil {
 			return fmt.Errorf("download %s: %w", model.Label, err)
+		}
+		if !modelPresent(baseDir, model) {
+			return fmt.Errorf("%s 模型包不完整", model.Label)
 		}
 		report("完成: %s", model.Label)
 	}
@@ -598,13 +616,20 @@ func reportFinalProgress(tracker *progressReader, label string, progress func(Do
 }
 
 func writeFile(path string, src io.Reader, mode os.FileMode) error {
-	out, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode|0600)
+	out, err := os.CreateTemp(filepath.Dir(path), ".model-*")
 	if err != nil {
 		return err
 	}
-	defer out.Close()
-	if _, err := io.Copy(out, src); err != nil {
+	defer os.Remove(out.Name())
+	if _, err = io.Copy(out, src); err == nil {
+		err = out.Chmod(mode.Perm() | 0600)
+	}
+	closeErr := out.Close()
+	if err != nil {
 		return err
 	}
-	return nil
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(out.Name(), path)
 }

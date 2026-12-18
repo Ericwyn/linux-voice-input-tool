@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"log"
+	"os"
 	"strings"
 	"sync"
 
@@ -29,6 +30,9 @@ func NewSenseVoiceRecognizer(cfg config.SenseVoiceConfig) (*SenseVoiceRecognizer
 		return nil, fmt.Errorf("sensevoice model path is not configured")
 	}
 
+	if st, err := os.Stat(cfg.Model); err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+		return nil, fmt.Errorf("缺少 SenseVoice 模型: %s，请下载模型", cfg.Model)
+	}
 	tokensTxtPath, err := EnsureTokensTxt(cfg.Tokens)
 	if err != nil {
 		return nil, fmt.Errorf("prepare sensevoice tokens: %w", err)
@@ -63,6 +67,7 @@ func NewSenseVoiceRecognizer(cfg config.SenseVoiceConfig) (*SenseVoiceRecognizer
 	recognizerConfig.DecodingMethod = "greedy_search"
 
 	recognizer := sherpa.NewOfflineRecognizer(recognizerConfig)
+	trimNativeHeap()
 	if recognizer == nil {
 		return nil, fmt.Errorf("failed to create sensevoice recognizer")
 	}
@@ -94,6 +99,9 @@ func (r *SenseVoiceRecognizer) Transcribe(samples []float32) (string, error) {
 	r.recognizer.Decode(stream)
 
 	result := stream.GetResult()
+	if result == nil {
+		return "", fmt.Errorf("未获取到 SenseVoice 结果")
+	}
 	if result.Lang != "" || result.Emotion != "" || result.Event != "" {
 		log.Printf("SenseVoice tags: lang=%q emotion=%q event=%q",
 			result.Lang, result.Emotion, result.Event)
