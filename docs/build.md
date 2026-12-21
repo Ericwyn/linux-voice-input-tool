@@ -2,7 +2,7 @@
 
 [项目首页](../README.md) · [使用指南](usage.md) · [从源码构建](#从源码构建) · [打包](#打包)
 
-目标平台为 Linux amd64，支持 X11 和 GNOME Wayland。设置窗口需要 GTK 4.14 或更高版本。以下命令以 Ubuntu / Debian 为例。
+目标平台为 Linux amd64，支持 X11 和 GNOME Wayland。MyGo 托盘和设置窗口需要 GTK 4.14 或更高版本。以下命令以 Ubuntu / Debian 为例。
 
 ## 安装发行包
 

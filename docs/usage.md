@@ -6,7 +6,7 @@
 
 从应用菜单启动 **Linux Voice Input**，或运行 `linux-voice-input --daemon`。默认快捷键是 `Alt+Shift+G`：按一次开始录音，再按一次结束。录音不足一秒会被忽略。想取消录音，点击托盘菜单里的「录音中」即可。
 
-在托盘菜单里选择「设置」，或运行 `linux-voice-input --settings`。使用 GNOME AppIndicator 时，也可以双击托盘图标打开或唤回窗口。关闭设置不会退出托盘。
+在托盘菜单里选择「设置」，或运行 `linux-voice-input --settings`。GNOME AppIndicator 单击打开菜单，双击打开或唤回设置；其他桌面可能是单击打开设置、右键打开菜单。关闭设置不会退出托盘。
 
 - **语音识别**：选择模式，设置语种、预览间隔和推理线程数。
 - **热词与纠错**：设置个人热词、中文数字转换和强制替换。

@@ -25,4 +25,4 @@ Linux 桌面的离线语音输入工具。按默认快捷键 **Alt+Shift+G** 开
 
 ## 致谢
 
-[SenseVoice](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) · [Qwen3-ASR](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) · [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) · [MyGo](https://github.com/egoist/mygo) · [systray](https://github.com/gogpu/systray)
+[SenseVoice](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) · [Qwen3-ASR](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) · [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) · [MyGo](https://github.com/egoist/mygo)
