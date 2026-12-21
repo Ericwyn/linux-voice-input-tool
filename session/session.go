@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"linux-voice-input/audio"
 	"linux-voice-input/config"
@@ -525,8 +526,13 @@ func (c *Controller) transcribe(recorder *audio.Recorder, activeSession engine.S
 	return c.finalize(text, activeSession.FinalModel())
 }
 
-// Run deterministic replacements last, in both modes and on fallback. This
-// preserves punctuation intentionally added by the user, e.g. C++ or C#.
+// FinalText gives --test the same final output as a real recording without
+// creating another engine, opening the clipboard or recording statistics.
+func FinalText(cfg *config.Config, text, model string) string {
+	c := Controller{cfg: cfg, dictionary: corrector.New(cfg.Dictionary)}
+	return c.finalize(text, model).Text
+}
+
 func (c *Controller) finalize(text, model string) transcriptionResult {
 	finalText := c.dictionary.Correct(text)
 	var applied []string
@@ -538,11 +544,25 @@ func (c *Controller) finalize(text, model string) transcriptionResult {
 		if model == "qwen3_asr" {
 			protected = slices.Concat(protected, c.cfg.Qwen.Hotwords)
 		}
-		finalText = stripTrailingSymbols(finalText, protected...)
+		trimmed := stripTrailingSymbols(finalText, protected...)
+		// Keep the percent sign in both 25%。 and 二十五%。 before conversion.
+		if n := len(trimmed); c.cfg.ConvertChineseNumbers && n < len(finalText) {
+			if r, size := utf8.DecodeRuneInString(finalText[n:]); strings.ContainsRune("%％‰‱", r) && corrector.EndsInNumeral(trimmed) {
+				trimmed = finalText[:n+size]
+			}
+		}
+		finalText = trimmed
 	}
+	// Repair misheard digits before parsing the entire number or IP address.
 	if replaced := c.cfg.Replacements.Apply(finalText); replaced != finalText {
 		finalText = replaced
 		applied = append(applied, "replacement")
+	}
+	if c.cfg.ConvertChineseNumbers {
+		if converted := corrector.ConvertChineseNumbers(finalText); converted != finalText {
+			finalText = converted
+			applied = append(applied, "numbers")
+		}
 	}
 	return transcriptionResult{RawText: text, Text: finalText, AppliedStrategies: applied}
 }

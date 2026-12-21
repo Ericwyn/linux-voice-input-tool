@@ -97,6 +97,7 @@ type Config struct {
 	Statistics            StatisticsConfig       `yaml:"statistics"`
 	Dictionary            string                 `yaml:"dictionary,omitempty"`
 	Replacements          corrector.Replacements `yaml:"replacements,omitempty"`
+	ConvertChineseNumbers bool                   `yaml:"convert_chinese_numbers"`
 	RestoreClipboard      bool                   `yaml:"restore_clipboard"`
 	RemoveTrailingSymbols bool                   `yaml:"remove_trailing_symbols"`
 	Hotkey                string                 `yaml:"hotkey"`
