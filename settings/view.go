@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	statsTab = 3
-	aboutTab = 4
+	statsTab = 4
+	aboutTab = 5
 )
 
 var (
@@ -45,10 +45,17 @@ func (p *panel) view() {
 			ui.Text("本地离线识别").Style(muted)
 		})
 		ui.Row().Style(s.PaddingX(18)).Children(func() {
-			ui.Tabs(p.tab, "识别与热词", "常规设置", "模型与诊断", "使用统计", "关于").Label("设置分区")
+			ui.Tabs(p.tab, "语音识别", "热词与纠错", "常规设置", "模型与诊断", "使用统计", "关于").Label("设置分区")
 		})
 		ui.Divider()
-		ui.TabPanels(p.tab, func() { scroll(p.recognition) }, func() { scroll(p.general) }, func() { scroll(p.tools) }, func() { scroll(p.statistics) }, func() { scroll(about) })
+		ui.TabPanels(p.tab,
+			func() { scroll(p.recognition) },
+			func() { scroll(p.corrections) },
+			func() { scroll(p.general) },
+			func() { scroll(p.tools) },
+			func() { scroll(p.statistics) },
+			func() { scroll(about) },
+		)
 		ui.Show(func() bool { return p.tab.Get() != aboutTab }, func() {
 			ui.Divider()
 			ui.Row().Style(row, s.Padding(14, 24)).Children(func() {
@@ -86,39 +93,61 @@ func (p *panel) choice(mode, label, description string) {
 }
 
 func (p *panel) recognition() {
-	size := ui.Current().Size()
 	ui.Column().Style(s.Gap(14)).Children(func() {
 		ui.Text("识别模式").Style(title)
 		ui.RadioGroup(func() {
 			p.choice(config.Fast, "快速", "SenseVoice 预览与识别 · 默认")
 			p.choice(config.Accurate, "高精度", "SenseVoice 预览 · Qwen3-ASR 识别")
 		}).Label("识别模式").Style(s.Direction(s.Horizontal), s.Gap(12))
-		ui.Row().Style(s.Gap(16), s.Align(s.Start)).Children(func() {
-			height := func() float32 { return max(150, size.Get().Height-524) }
-			editor("个人热词", p.words, height, func() string {
-				words, err := config.ParseHotwords(p.words.Get())
-				if err != nil {
-					return "请检查词表"
-				}
-				return fmt.Sprintf("%d 词 · %d / %d 字节", len(words), len(strings.Join(words, ",")), config.MaxHotwordBytes)
-			}, func() string {
-				if p.mode.Get() == config.Fast {
-					return "切换到高精度后生效。"
-				}
-				return "为 Qwen3-ASR 提示正确写法。"
-			}, "Golang\nRedis\n线程池", "每行一词，也可用逗号分隔")
-			editor("强制替换", p.replacements, height, func() string {
-				n := 0
-				for line := range strings.SplitSeq(p.replacements.Get(), "\n") {
-					if strings.TrimSpace(line) != "" {
-						n++
-					}
-				}
-				return fmt.Sprintf("%d 条规则", n)
-			}, func() string { return "两种模式均生效，只替换最终文字。" }, "金牌模型,精排模型\n瑞迪斯,Redis", "每行一条：原词,纠错词")
-		})
 		ui.Text(p.readiness).Style(muted)
 	})
+	group("语音与预览", func() {
+		ui.Row().Style(row).Children(func() {
+			ui.Text("SenseVoice 识别语种")
+			ui.Spacer()
+			ui.SelectNamed(p.language, []string{"auto", "zh", "en", "yue", "ja", "ko"}, func(v string) string {
+				return map[string]string{"auto": "自动检测", "zh": "普通话", "en": "英语", "yue": "粤语", "ja": "日语", "ko": "韩语"}[v]
+			}).Label("识别语种").Style(s.Width(205))
+		})
+		toggle("SenseVoice 内置标点与数字规整", p.itn)
+		fieldPair("预览间隔 (ms)", p.preview, "间隔上限 (ms)", p.maxInterval)
+		ui.Text("预览间隔设为 0 可关闭预览，间隔上限设为 0 表示不限。").Style(muted)
+		field("预览退避系数", p.backoff)
+		fieldPair("SenseVoice 线程数", p.threads, "Qwen3-ASR 线程数", p.qthreads)
+	})
+}
+
+func (p *panel) corrections() {
+	size := ui.Current().Size()
+	ui.Column().Style(card).Children(func() {
+		toggle("中文数字转阿拉伯数字", p.convertNumbers)
+		ui.Text("三千一百二十八 → 3128　·　一点五四 → 1.54　·　百分之五 → 5%").Style(muted)
+	})
+	ui.Row().Style(s.Gap(16), s.Align(s.Start)).Children(func() {
+		height := func() float32 { return max(150, size.Get().Height-500) }
+		editor("个人热词", p.words, height, func() string {
+			words, err := config.ParseHotwords(p.words.Get())
+			if err != nil {
+				return "请检查词表"
+			}
+			return fmt.Sprintf("%d 词 · %d / %d 字节", len(words), len(strings.Join(words, ",")), config.MaxHotwordBytes)
+		}, func() string {
+			if p.mode.Get() == config.Fast {
+				return "切换到高精度后生效。"
+			}
+			return "为 Qwen3-ASR 提示正确写法。"
+		}, "Golang\nRedis\n线程池", "每行一词，也可用逗号分隔")
+		editor("强制替换", p.replacements, height, func() string {
+			n := 0
+			for line := range strings.SplitSeq(p.replacements.Get(), "\n") {
+				if strings.TrimSpace(line) != "" {
+					n++
+				}
+			}
+			return fmt.Sprintf("%d 条规则", n)
+		}, func() string { return "两种模式均生效，只替换最终文字。" }, "金牌模型,精排模型\n瑞迪斯,Redis", "每行一条：原词,纠错词")
+	})
+	ui.Text("先应用强制替换，再转换数字。两项都不影响录音预览。").Style(muted)
 }
 
 func editor(label string, value *ui.Signal[string], height func() float32, count, hint func() string, example, format string) {
@@ -158,6 +187,17 @@ func field(label string, v *ui.Signal[string]) {
 	ui.Row().Style(row).Children(func() { ui.Text(label); ui.Spacer(); ui.TextInput(v).Label(label).Style(s.Width(205)) })
 }
 
+func fieldPair(left string, a *ui.Signal[string], right string, b *ui.Signal[string]) {
+	compact := func(label string, value *ui.Signal[string]) {
+		ui.Row().Style(row, s.Grow(1), s.Width(0)).Children(func() {
+			ui.Text(label)
+			ui.Spacer()
+			ui.TextInput(value).Label(label).Style(s.Width(86))
+		})
+	}
+	ui.Row().Style(s.Gap(24)).Children(func() { compact(left, a); compact(right, b) })
+}
+
 func toggle(label string, v *ui.Signal[bool]) {
 	ui.Row().Style(row).Children(func() { ui.Text(label); ui.Spacer(); ui.Switch(v, "").Label(label) })
 }
@@ -186,21 +226,6 @@ func (p *panel) general() {
 		ui.Text("GNOME Wayland 的实际快捷键由系统授权面板决定。").Style(muted)
 		toggle("粘贴后还原剪贴板", p.restore)
 		toggle("去掉句尾标点和符号", p.trim)
-	})
-	group("语音与预览", func() {
-		ui.Row().Style(row).Children(func() {
-			ui.Text("SenseVoice 识别语种")
-			ui.Spacer()
-			ui.SelectNamed(p.language, []string{"auto", "zh", "en", "yue", "ja", "ko"}, func(v string) string {
-				return map[string]string{"auto": "自动检测", "zh": "普通话", "en": "英语", "yue": "粤语", "ja": "日语", "ko": "韩语"}[v]
-			}).Label("识别语种").Style(s.Width(205))
-		})
-		toggle("SenseVoice 标点与数字规整", p.itn)
-		field("预览间隔（毫秒，0 关闭）", p.preview)
-		field("间隔上限（毫秒，0 不限）", p.maxInterval)
-		field("预览退避系数", p.backoff)
-		field("SenseVoice 线程数", p.threads)
-		field("Qwen3-ASR 线程数", p.qthreads)
 	})
 	group("桌面通知", func() {
 		for _, n := range p.notifications {

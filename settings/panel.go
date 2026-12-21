@@ -82,6 +82,7 @@ type panel struct {
 	preview, maxInterval, backoff       *ui.Signal[string]
 	threads, qthreads                   *ui.Signal[string]
 	listen, restore, trim, itn, collect *ui.Signal[bool]
+	convertNumbers                      *ui.Signal[bool]
 	notifications                       []preference
 	startOnLogin                        *ui.Signal[bool]
 	startup                             startupState
@@ -108,7 +109,8 @@ func newPanel(cfg *config.Config, control Control) *panel {
 	p := &panel{
 		control: control, tab: ui.NewSignal(0),
 		startOnLogin: ui.NewSignal(false), startupError: text(),
-		mode: text(), words: text(), replacements: text(), dir: text(), hotkey: text(), language: text(),
+		convertNumbers: ui.NewSignal(false),
+		mode:           text(), words: text(), replacements: text(), dir: text(), hotkey: text(), language: text(),
 		preview: text(), maxInterval: text(), backoff: text(), threads: text(), qthreads: text(),
 		listen: ui.NewSignal(false), restore: ui.NewSignal(false), trim: ui.NewSignal(false), itn: ui.NewSignal(false), collect: ui.NewSignal(false),
 		status: text(), progress: text(), checks: text(), counts: text(), busy: ui.NewSignal(false), downloading: ui.NewSignal(false), refresh: ui.NewSignal(0),
@@ -138,6 +140,7 @@ func (p *panel) reset(c *config.Config) {
 	p.mode.Set(c.Mode)
 	p.words.Set(strings.Join(c.Qwen.Hotwords, "\n"))
 	p.replacements.Set(c.Replacements.String())
+	p.convertNumbers.Set(c.ConvertChineseNumbers)
 	p.dir.Set(c.ModelBaseDir())
 	p.hotkey.Set(c.Hotkey)
 	p.language.Set(c.SenseVoice.Language)
@@ -167,6 +170,7 @@ func (p *panel) draft() (*config.Config, error) {
 	c.HotkeyEnabled = p.listen.Peek()
 	c.RestoreClipboard = p.restore.Peek()
 	c.RemoveTrailingSymbols = p.trim.Peek()
+	c.ConvertChineseNumbers = p.convertNumbers.Peek()
 	c.Statistics.Enabled = p.collect.Peek()
 	sv := &c.SenseVoice
 	sv.Language = p.language.Peek()

@@ -58,15 +58,22 @@ func TestReplacementDraftAndPersistence(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", dir)
 	cfg := config.DefaultConfig()
 	p := newPanel(cfg, nil)
+	if p.convertNumbers.Peek() {
+		t.Fatal("number conversion should be opt-in")
+	}
+	p.convertNumbers.Set(true)
 	p.replacements.Set("金牌模型，精排模型\n瑞迪斯,Redis")
 	updated, err := p.draft()
-	if err != nil || !cfg.Replacements.IsZero() {
+	if err != nil || !cfg.Replacements.IsZero() || cfg.ConvertChineseNumbers {
 		t.Fatal("mutated initial settings", err)
 	}
 	if err = config.Save(updated); err != nil {
 		t.Fatal(err)
 	}
 	p.reload()
+	if !p.convertNumbers.Peek() || !p.base.ConvertChineseNumbers || !p.itn.Peek() {
+		t.Fatal("number conversion and SenseVoice ITN are independent")
+	}
 	if p.replacements.Peek() != "金牌模型,精排模型\n瑞迪斯,Redis" || p.base.Replacements.Apply("金牌模型") != "精排模型" {
 		t.Fatal("lost rules", p.status.Peek(), p.replacements.Peek())
 	}
@@ -75,6 +82,7 @@ func TestReplacementDraftAndPersistence(t *testing.T) {
 		t.Fatal("accepted malformed rule")
 	}
 	p.replacements.Set("")
+	p.convertNumbers.Set(false)
 	updated, err = p.draft()
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +91,7 @@ func TestReplacementDraftAndPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.reload()
-	if !p.base.Replacements.IsZero() {
+	if !p.base.Replacements.IsZero() || p.convertNumbers.Peek() || p.base.ConvertChineseNumbers {
 		t.Fatal("failed to clear rules")
 	}
 }
