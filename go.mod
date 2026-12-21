@@ -8,7 +8,6 @@ require (
 	github.com/ebitengine/purego v0.11.1
 	github.com/egoist/mygo v1.0.0-beta.14
 	github.com/godbus/dbus/v5 v5.2.2
-	github.com/gogpu/systray v0.2.1
 	github.com/gordonklaus/portaudio v0.0.0-20260203164431-765aa7dfa631
 	github.com/k2-fsa/sherpa-onnx-go v1.13.4
 	gopkg.in/yaml.v3 v3.0.1
@@ -17,7 +16,6 @@ require (
 require (
 	github.com/cloudflare/circl v1.6.2 // indirect
 	github.com/go-text/typesetting v0.3.5 // indirect
-	github.com/go-webgpu/goffi v0.6.2 // indirect
 	github.com/k2-fsa/sherpa-onnx-go-linux v1.13.4 // indirect
 	github.com/k2-fsa/sherpa-onnx-go-macos v1.13.4 // indirect
 	github.com/k2-fsa/sherpa-onnx-go-windows v1.13.4 // indirect

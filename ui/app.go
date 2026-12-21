@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gogpu/systray"
+	"github.com/egoist/mygo"
 
 	"linux-voice-input/config"
 	"linux-voice-input/hotkey"
@@ -23,6 +23,9 @@ import (
 // session controller.
 type App struct {
 	controller *session.Controller
+	// MyGo selects a renderer at startup. Child GUI programs should inherit
+	// the desktop environment, not the windowless daemon's renderer.
+	childEnv []string
 	// saveConfig is injectable for focused tray behavior tests.
 	saveConfig func(*config.Config) error
 
@@ -32,30 +35,23 @@ type App struct {
 	hotkeyLoop    sync.WaitGroup
 	hotkeyBound   bool
 
-	// tray and the menu-item handles are created in setupTray and updated live
-	// from menu callbacks and the recording state-change callback.
-	tray       *systray.SystemTray
-	statusItem *systray.MenuItem
-	hotkeyItem *systray.MenuItem
-	modeItem   *systray.MenuItem
+	// Guarded by mu, nil until MyGo builds the menu.
+	hotkeyItem *mygo.MenuItem
+	modeItem   *mygo.MenuItem
 	reloadMu   sync.Mutex
 }
 
-// NewApp constructs the daemon UI: it initializes the global hotkey handler,
-// builds the tray menu, wires the recording state-change callback, and registers
-// the notification "取消" action so clicking it cancels the active recording.
+// NewApp starts the hotkey and notification handlers independently of the tray.
 func NewApp(cfg *config.Config, controller *session.Controller) *App {
 	copyCfg := *cfg
 	app := &App{
 		controller: controller,
+		childEnv:   os.Environ(),
 		cfg:        &copyCfg,
 		saveConfig: config.Save,
 	}
 
 	app.initHotkey()
-	app.setupTray()
-
-	controller.SetOnStateChange(app.updateStatus)
 
 	// The notification "取消" button (when the server supports actions) and the
 	// tray status item both route to Cancel; Cancel is a no-op when idle.
@@ -118,51 +114,34 @@ func (a *App) unbindHotkeyLocked() {
 	a.hotkeyBound = false
 }
 
-// HotkeyEnabled reports whether the hotkey is currently enabled in config.
-func (a *App) HotkeyEnabled() bool {
+// setHotkeyEnabled persists the checkbox and updates the live binding.
+func (a *App) setHotkeyEnabled(enabled bool) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.cfg.HotkeyEnabled
-}
-
-// toggleHotkey flips the global hotkey on/off at runtime, binds/unbinds
-// accordingly, persists the change, and updates the tray checkbox. It is wired
-// to the "启用热键监听" menu item.
-func (a *App) toggleHotkey() {
-	a.mu.Lock()
-	defer a.mu.Unlock()
 	next := *a.cfg
-	next.HotkeyEnabled = !next.HotkeyEnabled
-	if err := a.saveConfig(&next); err != nil {
-		if a.hotkeyItem != nil {
-			a.hotkeyItem.SetChecked(a.cfg.HotkeyEnabled)
+	next.HotkeyEnabled = enabled
+	err := a.saveConfig(&next)
+	if err == nil {
+		a.cfg = &next
+		if next.HotkeyEnabled {
+			a.bindHotkeyLocked(next.Hotkey)
+		} else {
+			a.unbindHotkeyLocked()
 		}
-		notify.NotifyAux("语音输入", "保存热键失败："+err.Error(), true)
-		return
 	}
-	a.cfg = &next
-	if next.HotkeyEnabled {
-		a.bindHotkeyLocked(next.Hotkey)
-	} else {
-		a.unbindHotkeyLocked()
-	}
+	// MyGo has already toggled the checkbox. Restore the saved state on error.
 	if a.hotkeyItem != nil {
-		a.hotkeyItem.SetChecked(next.HotkeyEnabled)
+		a.hotkeyItem.SetChecked(a.cfg.HotkeyEnabled)
 	}
-}
-
-func (a *App) refreshInfoLines() {
-	a.mu.Lock()
-	mode := a.cfg.ModeLabel()
 	a.mu.Unlock()
-	if a.modeItem != nil {
-		a.modeItem.SetLabel("识别模式: " + mode)
+	if err != nil {
+		notify.NotifyAux("语音输入", "保存热键失败："+err.Error(), true)
 	}
 }
 
 func (a *App) openConfigDir() {
-	dir := config.AppDir()
-	if err := exec.Command("xdg-open", dir).Start(); err != nil {
+	cmd := exec.Command("xdg-open", config.AppDir())
+	cmd.Env = a.childEnv
+	if err := cmd.Run(); err != nil {
 		log.Printf("open config dir failed: %v", err)
 		notify.NotifyAux("语音输入", "打开配置目录失败: "+err.Error(), true)
 	}
@@ -173,6 +152,7 @@ func (a *App) openSettings() {
 		bin, err := os.Executable()
 		if err == nil {
 			cmd := exec.Command(bin, "--settings")
+			cmd.Env = a.childEnv
 			cmd.Stderr = os.Stderr
 			err = cmd.Run()
 		}
@@ -203,11 +183,11 @@ func (a *App) Reload() error {
 		a.bindHotkeyLocked(cfg.Hotkey)
 	}
 	failed := cfg.HotkeyEnabled && !a.hotkeyBound
-	a.mu.Unlock()
 	if a.hotkeyItem != nil {
 		a.hotkeyItem.SetChecked(cfg.HotkeyEnabled)
+		a.modeItem.SetLabel("识别模式: " + cfg.ModeLabel())
 	}
-	a.refreshInfoLines()
+	a.mu.Unlock()
 	if err = a.controller.Reload(cfg); err != nil {
 		return err
 	}
@@ -228,49 +208,17 @@ func (a *App) reloadConfig() {
 	}()
 }
 
-func (a *App) updateStatus(recording bool) {
-	if a.statusItem != nil {
-		if recording {
-			a.statusItem.SetLabel("状态: 录音中…（点击取消）")
-			a.statusItem.SetDisabled(false)
-		} else {
-			a.statusItem.SetLabel("状态: 空闲")
-			a.statusItem.SetDisabled(true)
-		}
-	}
-	if a.tray != nil {
-		if recording {
-			a.tray.SetTooltip("Linux Voice Input - 录音中")
-		} else {
-			a.tray.SetTooltip("Linux Voice Input - 空闲")
-		}
-	}
-}
-
-// Run blocks on the systray message loop until Quit is called.
-func (a *App) Run() {
-	if a.tray == nil {
-		log.Println("System tray unavailable; nothing to run")
-		return
-	}
-	if err := a.tray.Run(); err != nil {
-		log.Printf("systray run error: %v", err)
-	}
-}
-
-// Quit stops the hotkey listener and removes the tray, which unblocks Run.
-func (a *App) Quit() {
+// Close releases the hotkey backend on both normal and tray-less shutdown.
+func (a *App) Close() {
 	a.mu.Lock()
 	handler := a.hotkeyHandler
-	tray := a.tray
+	a.hotkeyHandler = nil
+	a.hotkeyBound = false
 	a.mu.Unlock()
 
 	if handler != nil {
 		handler.Stop()
 		a.hotkeyLoop.Wait()
 		handler.Close()
-	}
-	if tray != nil {
-		tray.Remove()
 	}
 }

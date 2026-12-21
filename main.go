@@ -460,7 +460,7 @@ func runStandalone(cfg *config.Config) {
 
 // runDaemon starts the resident background process: it preloads SenseVoice, listens
 // on the socket for forwarded toggles, registers the global hotkey, and runs
-// the systray-based app whose tray menu drives all interaction.
+// the MyGo tray on the main thread.
 func runDaemon(cfg *config.Config) {
 	lock, err := acquireDaemonLock()
 	if errors.Is(err, errDaemonRunning) {
@@ -495,10 +495,17 @@ func runDaemon(cfg *config.Config) {
 	}
 
 	app := ui.NewApp(cfg, controller)
+	defer app.Close()
 	go acceptToggleLoop(listener, controller, app.Reload)
-	go handleSignals(app)
 
-	app.Run()
+	// MyGo owns SIGINT/SIGTERM while its event loop is running. If GTK cannot
+	// start, keep --record and the control socket usable without a tray.
+	if err := app.Run(); err != nil {
+		log.Printf("MyGo unavailable; continuing without a tray: %v", err)
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		<-ctx.Done()
+	}
 	log.Println("Daemon exiting")
 }
 
@@ -533,14 +540,6 @@ func acceptToggleLoop(listener net.Listener, controller *session.Controller, rel
 			fmt.Fprintln(c, "ok")
 		}(conn)
 	}
-}
-
-func handleSignals(app *ui.App) {
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	<-sigCh
-	log.Println("Signal received, quitting daemon")
-	app.Quit()
 }
 
 func runTestMode(cfg *config.Config) {

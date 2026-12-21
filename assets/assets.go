@@ -15,7 +15,5 @@ var trayIconPNG []byte
 // scaled up.
 var AppIconPNG = appIconPNG
 
-// TrayIconPNG is the embedded system-tray icon as raw PNG bytes. gogpu/systray
-// consumes PNG bytes directly via SetIcon. A smaller pre-rendered PNG keeps it
-// crisp when the tray scales it down.
+// TrayIconPNG is the color PNG shared by the MyGo tray and settings header.
 var TrayIconPNG = trayIconPNG
