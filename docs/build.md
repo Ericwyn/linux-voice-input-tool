@@ -6,7 +6,7 @@
 
 ## 安装发行包
 
-在 [GitHub Releases](https://github.com/Ericwyn/linux-voice-input-tool/releases) 下载 deb 或 ZIP，选择一种方式安装即可。两者都包含程序、识别运行库、图标和桌面项，不包含模型。安装后按[使用指南](usage.md#识别与热词)下载模型。
+在 [GitHub Releases](https://github.com/Ericwyn/linux-voice-input-tool/releases) 下载 deb 或 ZIP，选择一种方式安装即可。两者都包含程序、识别运行库、图标和桌面项，不包含模型。安装后按[使用指南](usage.md#语音识别)下载模型。
 
 ### deb 系统安装
 
