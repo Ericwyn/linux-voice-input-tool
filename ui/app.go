@@ -29,6 +29,7 @@ type App struct {
 	mu            sync.Mutex
 	cfg           *config.Config
 	hotkeyHandler hotkey.Handler
+	hotkeyLoop    sync.WaitGroup
 	hotkeyBound   bool
 
 	// tray and the menu-item handles are created in setupTray and updated live
@@ -89,7 +90,7 @@ func (a *App) initHotkey() {
 
 	// Each backend runs on its own connection (X11 or a private D-Bus
 	// connection), independent of the tray's loop, so a goroutine is safe.
-	go handler.Listen()
+	a.hotkeyLoop.Go(handler.Listen)
 }
 
 // bindHotkeyLocked binds the given hotkey and records the bound state. It does
@@ -266,6 +267,7 @@ func (a *App) Quit() {
 
 	if handler != nil {
 		handler.Stop()
+		a.hotkeyLoop.Wait()
 		handler.Close()
 	}
 	if tray != nil {

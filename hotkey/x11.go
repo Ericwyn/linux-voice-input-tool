@@ -103,7 +103,15 @@ func (h *x11Handler) Listen() {
 }
 
 func (h *x11Handler) Stop() {
-	xevent.Quit(h.xu)
+	// Quit only sets a flag. Set it on the event loop itself and wake a
+	// blocked WaitForEvent via XUtil's private, property-watching window.
+	// Closing the connection under WaitForEvent makes xgbutil call log.Fatal.
+	xevent.HookFun(func(xu *xgbutil.XUtil, _ any) bool {
+		xevent.Quit(xu)
+		return false
+	}).Connect(h.xu)
+	xproto.ChangeProperty(h.xu.Conn(), xproto.PropModeReplace, h.xu.Dummy(),
+		xproto.AtomWmName, xproto.AtomString, 8, 0, nil)
 }
 
 // Close closes the underlying X connection. After Close the handler must not be
